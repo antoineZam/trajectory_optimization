@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,6 +34,9 @@ class Track:
     # Arc-length metadata (meters), derived from the interpolated centerline
     _lap_length: float | None = None
     _arc_step: float | None = None
+    # The interpolated centerline as Python floats, for per-step scalar code
+    _centerline_x: list[float] | None = None
+    _centerline_y: list[float] | None = None
 
     def __post_init__(self):
         # Allow lazy computation of interpolated track
@@ -51,6 +55,20 @@ class Track:
             self._compute_interpolated_track()
         assert self._interpolated_right is not None
         return self._interpolated_right
+
+    @property
+    def centerline_xy(self) -> tuple[list[float], list[float]]:
+        """The interpolated centerline's x and y coordinates as Python lists.
+
+        Per-step code reads a handful of samples at a time, and indexing a
+        numpy array one element at a time costs more than the arithmetic done
+        with it.
+        """
+        if self._centerline_x is None or self._centerline_y is None:
+            centerline = self.interpolated_centerline
+            self._centerline_x = centerline[:, 0].tolist()
+            self._centerline_y = centerline[:, 1].tolist()
+        return self._centerline_x, self._centerline_y
 
     @property
     def interpolated_centerline(self) -> np.ndarray:
@@ -222,17 +240,26 @@ class Track:
         Returns:
             Distances in metres, shape (P,).
         """
-        centerline = self.interpolated_centerline
-        span = int(np.ceil(reach / self.arc_step))
-        window = centerline[np.arange(near - span, near + span + 2) % len(centerline)]
-        start, segment = window[:-1], np.diff(window, axis=0)
+        xs, ys = self.centerline_xy
+        n = len(xs)
+        span = math.ceil(reach / self.arc_step)
+        window = [(near + k) % n for k in range(-span, span + 2)]
+        segments = [
+            (xs[i], ys[i], xs[j] - xs[i], ys[j] - ys[i])
+            for i, j in zip(window[:-1], window[1:], strict=True)
+        ]
 
-        offset = points[:, None, :] - start[None, :, :]
-        along = np.clip(
-            np.sum(offset * segment, axis=2) / np.sum(segment * segment, axis=1), 0.0, 1.0
-        )
-        gap = offset - along[:, :, None] * segment[None, :, :]
-        distances: np.ndarray = np.sqrt(np.min(np.sum(gap * gap, axis=2), axis=1))
+        distances = np.empty(len(points))
+        for k, (px, py) in enumerate(points.tolist()):
+            nearest = math.inf
+            for ax, ay, sx, sy in segments:
+                ox, oy = px - ax, py - ay
+                length_sq = sx * sx + sy * sy
+                along = (ox * sx + oy * sy) / length_sq if length_sq > 0.0 else 0.0
+                along = min(max(along, 0.0), 1.0)
+                gx, gy = ox - along * sx, oy - along * sy
+                nearest = min(nearest, gx * gx + gy * gy)
+            distances[k] = math.sqrt(nearest)
         return distances
 
     def closest_index(self, point: np.ndarray) -> int:

@@ -17,6 +17,7 @@ Action Space (3D):
 """
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
@@ -134,6 +135,11 @@ class RLConfig:
         return cls(**{k: v for k, v in config.items() if k in known})
 
 
+def _clip(value: float, bound: float) -> float:
+    """`value` held within [-bound, bound]; np.clip costs far more on a scalar."""
+    return min(max(value, -bound), bound)
+
+
 # =============================================================================
 # Main Environment Class
 # =============================================================================
@@ -247,7 +253,7 @@ class RacingEnv(gym.Env):
         self.prev_steer = 0.0
 
         # Previous position for distance calculation
-        self._prev_position: np.ndarray | None = None
+        self._prev_position: tuple[float, float] | None = None
 
         # Track state caching (computed once per step for efficiency)
         self._cached_track_state: dict | None = None
@@ -387,23 +393,23 @@ class RacingEnv(gym.Env):
         Returns:
             Index into `track.interpolated_centerline`.
         """
-        centerline = self.track.interpolated_centerline
-        n = len(centerline)
+        xs, ys = self.track.centerline_xy
+        n = len(xs)
         closest_idx = None
 
         if self._last_closest_idx is not None and 2 * self.SEARCH_WINDOW + 1 < n:
-            offsets = (
-                np.arange(
-                    self._last_closest_idx - self.SEARCH_WINDOW,
-                    self._last_closest_idx + self.SEARCH_WINDOW + 1,
-                )
-                % n
-            )
-            distances_sq = np.sum((centerline[offsets] - position) ** 2, axis=1)
-            local = int(np.argmin(distances_sq))
-            interior = 0 < local < len(offsets) - 1
-            if interior and distances_sq[local] <= self.track.width ** 2:
-                closest_idx = int(offsets[local])
+            px, py = float(position[0]), float(position[1])
+            first = self._last_closest_idx - self.SEARCH_WINDOW
+            local, best = 0, math.inf
+            for k in range(2 * self.SEARCH_WINDOW + 1):
+                i = (first + k) % n
+                dx, dy = xs[i] - px, ys[i] - py
+                distance_sq = dx * dx + dy * dy
+                if distance_sq < best:
+                    local, best = k, distance_sq
+            interior = 0 < local < 2 * self.SEARCH_WINDOW
+            if interior and best <= self.track.width ** 2:
+                closest_idx = (first + local) % n
 
         if closest_idx is None:
             closest_idx = self.track.closest_index(position)
@@ -423,48 +429,46 @@ class RacingEnv(gym.Env):
         Returns:
             Dictionary containing track state information.
         """
-        centerline = self.track.interpolated_centerline
+        xs, ys = self.track.centerline_xy
+        n = len(xs)
+        px, py = float(position[0]), float(position[1])
 
         # Find closest point on centerline
         closest_idx = self._closest_centerline_index(position)
-        closest_point = centerline[closest_idx]
-        center_dist = float(np.linalg.norm(position - closest_point))
+        cx, cy = xs[closest_idx], ys[closest_idx]
+        center_dist = math.hypot(px - cx, py - cy)
 
         # Track progress (0 to 1)
-        track_progress = closest_idx / len(centerline)
+        track_progress = closest_idx / n
 
         # Compute track tangent vector at closest point
-        if closest_idx < len(centerline) - 1:
-            tangent = centerline[closest_idx + 1] - closest_point
+        if closest_idx < n - 1:
+            tx, ty = xs[closest_idx + 1] - cx, ys[closest_idx + 1] - cy
         else:
-            tangent = closest_point - centerline[closest_idx - 1]
+            tx, ty = cx - xs[closest_idx - 1], cy - ys[closest_idx - 1]
 
-        tangent_norm = np.linalg.norm(tangent)
+        tangent_norm = math.hypot(tx, ty)
         if tangent_norm > 1e-6:
-            tangent = tangent / tangent_norm
+            tx, ty = tx / tangent_norm, ty / tangent_norm
         else:
-            tangent = np.array([1.0, 0.0])
+            tx, ty = 1.0, 0.0
 
         # Track heading
-        track_heading = np.arctan2(tangent[1], tangent[0])
+        track_heading = math.atan2(ty, tx)
 
         # Compute signed lateral offset (positive = right, negative = left)
-        to_vehicle = position - closest_point
         # 2D cross product (right-hand rule). np.cross on 2-vectors is
         # deprecated in NumPy 2.0 and is also ~20x slower than the scalar form.
-        signed_offset = tangent[0] * to_vehicle[1] - tangent[1] * to_vehicle[0]
-
-        # Normal vector (pointing right from track direction)
-        normal = np.array([-tangent[1], tangent[0]])
+        signed_offset = tx * (py - cy) - ty * (px - cx)
 
         return {
-            "position": position.copy(),  # cache key, see _track_state_for
+            "position": (px, py),  # cache key, see _track_state_for
             "closest_idx": closest_idx,
-            "closest_point": closest_point,
+            "closest_point": np.array([cx, cy]),
             "center_dist": center_dist,
             "track_progress": track_progress,
-            "tangent": tangent,
-            "normal": normal,
+            "tangent": np.array([tx, ty]),
+            "normal": np.array([-ty, tx]),
             "track_heading": track_heading,
             "signed_offset": signed_offset,
         }
@@ -485,7 +489,7 @@ class RacingEnv(gym.Env):
             The track state dict, from cache or freshly computed.
         """
         cached = self._cached_track_state
-        if cached is not None and np.array_equal(cached["position"], position):
+        if cached is not None and cached["position"] == (float(position[0]), float(position[1])):
             return cached
 
         state = self._compute_track_state(position)
@@ -502,18 +506,18 @@ class RacingEnv(gym.Env):
         Returns:
             Array of shape (NUM_LOOKAHEAD_POINTS, 2) with (distance, angle) for each point.
         """
-        centerline = self.track.interpolated_centerline
-        num_points = len(centerline)
+        xs, ys = self.track.centerline_xy
+        num_points = len(xs)
         closest_idx = track_state["closest_idx"]
-        vehicle_pos = np.array([self.state.x, self.state.y])
+        vehicle_x, vehicle_y = self.state.x, self.state.y
         vehicle_heading = self.state.yaw
 
-        lookahead_data = np.zeros((self.NUM_LOOKAHEAD_POINTS, 2), dtype=np.float32)
+        lookahead_data = []
 
         # Sample points at increasing distances ahead, in meters along the track
         lookahead_spacing = self.LOOKAHEAD_SPACING_M
 
-        for i, spacing in enumerate(lookahead_spacing):
+        for spacing in lookahead_spacing:
             # Get point ahead on track (wrap around for closed track).
             # interpolation_resolution is a POINT COUNT, so dividing a distance
             # by it yielded 0 for every spacing here: all four lookahead points
@@ -521,25 +525,23 @@ class RacingEnv(gym.Env):
             # horizon was 0 m. arc_step is the real meters-per-index factor.
             index_offset = self.track.index_offset_for_distance(spacing)
             ahead_idx = (closest_idx + index_offset) % num_points
-            ahead_point = centerline[ahead_idx]
 
             # Vector from vehicle to lookahead point
-            to_point = ahead_point - vehicle_pos
-            distance = np.linalg.norm(to_point)
+            to_x, to_y = xs[ahead_idx] - vehicle_x, ys[ahead_idx] - vehicle_y
+            distance = math.hypot(to_x, to_y)
 
             # Angle relative to vehicle heading
-            point_angle = np.arctan2(to_point[1], to_point[0])
-            relative_angle = point_angle - vehicle_heading
+            relative_angle = math.atan2(to_y, to_x) - vehicle_heading
             # Normalize to [-π, π]
-            relative_angle = np.arctan2(np.sin(relative_angle), np.cos(relative_angle))
+            relative_angle = math.atan2(math.sin(relative_angle), math.cos(relative_angle))
 
             # Normalize values
-            distance_normalized = np.clip(distance / self.cfg.max_lookahead_distance, 0.0, 1.0)
-            angle_normalized = relative_angle / np.pi  # [-1, 1]
+            distance_normalized = min(max(distance / self.cfg.max_lookahead_distance, 0.0), 1.0)
+            angle_normalized = relative_angle / math.pi  # [-1, 1]
 
-            lookahead_data[i] = [distance_normalized, angle_normalized]
+            lookahead_data.append((distance_normalized, angle_normalized))
 
-        return lookahead_data
+        return np.array(lookahead_data, dtype=np.float32)
 
     # =========================================================================
     # Observation Computation
@@ -564,25 +566,21 @@ class RacingEnv(gym.Env):
         # =====================================================================
 
         # Speed (normalized by max expected speed)
-        speed = np.hypot(s.vx, s.vy)
+        speed = math.hypot(s.vx, s.vy)
         speed_normalized = speed / self.cfg.max_speed
 
         # Lateral velocity (normalized)
-        lateral_velocity_normalized = np.clip(
-            s.vy / self.cfg.max_lateral_velocity, -1.0, 1.0
-        )
+        lateral_velocity_normalized = _clip(s.vy / self.cfg.max_lateral_velocity, 1.0)
 
         # Yaw rate (normalized)
-        yaw_rate_normalized = np.clip(
-            s.yaw_rate / self.cfg.max_yaw_rate, -1.0, 1.0
-        )
+        yaw_rate_normalized = _clip(s.yaw_rate / self.cfg.max_yaw_rate, 1.0)
 
         # Slip angle (vehicle body angle relative to velocity direction)
         if speed > 0.5:  # Avoid division by near-zero
-            slip_angle = np.arctan2(s.vy, max(s.vx, 0.1))
+            slip_angle = math.atan2(s.vy, max(s.vx, 0.1))
         else:
             slip_angle = 0.0
-        slip_angle_normalized = np.clip(slip_angle / (np.pi / 4), -1.0, 1.0)  # ±45° range
+        slip_angle_normalized = _clip(slip_angle / (math.pi / 4), 1.0)  # ±45° range
 
         # Note: steering_angle_normalized is computed further down, from the
         # speed-limited angle actually applied rather than from the raw
@@ -597,14 +595,12 @@ class RacingEnv(gym.Env):
         # Lateral offset normalized by half track width
         # -1 = left edge, 0 = center, +1 = right edge
         half_width = self.track.width / 2.0
-        lateral_offset_normalized = np.clip(
-            track_state["signed_offset"] / half_width, -2.0, 2.0
-        )
+        lateral_offset_normalized = _clip(track_state["signed_offset"] / half_width, 2.0)
 
         # Heading error (as cosine: 1 = aligned, -1 = opposite direction)
         heading_diff = s.yaw - track_state["track_heading"]
-        heading_diff = np.arctan2(np.sin(heading_diff), np.cos(heading_diff))
-        heading_error_normalized = heading_diff / np.pi  # [−1, 1]
+        heading_diff = math.atan2(math.sin(heading_diff), math.cos(heading_diff))
+        heading_error_normalized = heading_diff / math.pi  # [−1, 1]
 
         # Track progress
         track_progress = track_state["track_progress"]
@@ -613,8 +609,8 @@ class RacingEnv(gym.Env):
         # Using signed offset to compute approximate boundary distances
         left_boundary_dist = half_width - track_state["signed_offset"]
         right_boundary_dist = half_width + track_state["signed_offset"]
-        left_boundary_normalized = np.clip(left_boundary_dist / half_width, 0.0, 3.0)
-        right_boundary_normalized = np.clip(right_boundary_dist / half_width, 0.0, 3.0)
+        left_boundary_normalized = min(max(left_boundary_dist / half_width, 0.0), 3.0)
+        right_boundary_normalized = min(max(right_boundary_dist / half_width, 0.0), 3.0)
 
         # =====================================================================
         # Lookahead (8D)
@@ -633,7 +629,7 @@ class RacingEnv(gym.Env):
 
         actual_steering_angle = prev_steer * self.vehicle_spec.max_steering_angle
         max_steer_allowed = get_max_steering_angle(self.vehicle_spec, speed)
-        applied_steer = np.clip(actual_steering_angle, -max_steer_allowed, max_steer_allowed)
+        applied_steer = _clip(actual_steering_angle, max_steer_allowed)
 
         steering_angle_normalized = applied_steer / self.vehicle_spec.max_steering_angle
         # =====================================================================
@@ -785,12 +781,12 @@ class RacingEnv(gym.Env):
         self.state = self._sample_initial_state()
 
         # Initialize previous position for distance tracking
-        self._prev_position = np.array([self.state.x, self.state.y])
+        self._prev_position = (self.state.x, self.state.y)
 
         # Anchor the progress baseline to where the vehicle actually is, so
         # cumulative_progress counts from the start position rather than from
         # index 0. This matters as soon as the start state is randomised.
-        self.last_track_progress = self.track.get_track_progress(self._prev_position)
+        self.last_track_progress = self.track.get_track_progress(np.array(self._prev_position))
         self.track_progress = self.last_track_progress
 
         # Start telemetry
@@ -802,9 +798,9 @@ class RacingEnv(gym.Env):
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         """Execute one step in the environment."""
         # Parse action
-        throttle = float(np.clip(action[0], 0.0, 1.0))
-        brake = float(np.clip(action[1], 0.0, 1.0))
-        steer_command = float(np.clip(action[2], -1.0, 1.0))
+        throttle = min(max(float(action[0]), 0.0), 1.0)
+        brake = min(max(float(action[1]), 0.0), 1.0)
+        steer_command = _clip(float(action[2]), 1.0)
 
         # Convert steering command to angle
         steer_angle = steer_command * self.vehicle_spec.max_steering_angle
@@ -947,7 +943,7 @@ class RacingEnv(gym.Env):
         checkpoints 20, lap bonus 15, total ~96.
         """
         reward = 0.0
-        current_pos = np.array([self.state.x, self.state.y])
+        current_pos = (self.state.x, self.state.y)
         center_dist = track_state["center_dist"]
         half_width = self.track.width / 2.0
         on_track = center_dist <= half_width
@@ -973,14 +969,16 @@ class RacingEnv(gym.Env):
 
         # Also track distance for telemetry
         if self._prev_position is not None:
-            distance = np.linalg.norm(current_pos - self._prev_position)
-            self.total_distance_traveled += distance
-        self._prev_position = current_pos.copy()
+            self.total_distance_traveled += math.hypot(
+                current_pos[0] - self._prev_position[0],
+                current_pos[1] - self._prev_position[1],
+            )
+        self._prev_position = current_pos
 
         # =====================================================================
         # 2. SPEED REWARD (Encourage maintaining good racing speed)
         # =====================================================================
-        speed = np.hypot(self.state.vx, self.state.vy)
+        speed = math.hypot(self.state.vx, self.state.vy)
 
         if on_track:
             # Reward for being at or above target speed
