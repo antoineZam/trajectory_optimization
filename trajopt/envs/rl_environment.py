@@ -220,7 +220,8 @@ class RacingEnv(gym.Env):
         )
 
         # Episode state
-        self.state: VehicleState | None = None
+        # Set by reset(); gymnasium's order checking refuses a step before it.
+        self.state: VehicleState
         self.step_count = 0
         self.track_progress = 0.0
         self.last_track_progress = 0.0  # For computing progress delta
