@@ -39,6 +39,7 @@ from stable_baselines3.common.vec_env import (
 
 from envs.rl_environment import RacingEnv, RLConfig
 from physics.physics_engine import VehicleSpec, get_gear_speed_info
+from utils.lap_sim import gap_to_reference, reference_lap
 from utils.track import Track, load_track_json
 
 # Default number of parallel environments
@@ -505,10 +506,48 @@ def train_and_export(
         np.save(destination, traj)
         trajectories[track.name] = traj
 
-        status = "lap completed" if lap_completed else f"{checkpoints_hit} checkpoints only"
+        status = _export_status(
+            spec, track, traj, lap_completed, checkpoints_hit, RLConfig.from_dict(env_cfg).dt
+        )
         print(f"  {track.name:22s} {len(traj):5d} points, {status} -> {destination}")
 
     return trajectories
+
+
+def _export_status(
+    spec: VehicleSpec,
+    track: Track,
+    trajectory: np.ndarray,
+    lap_completed: bool,
+    checkpoints_hit: int,
+    dt: float,
+) -> str:
+    """How an exported run went: its lap time against the quasi-static reference.
+
+    The reference is computed for the car being trained, so it holds whatever
+    the vehicle config. The exported lap starts on the line at `min_speed`,
+    where the reference is a flying lap, so a few seconds of the gap are the
+    standing start.
+
+    Args:
+        spec: Vehicle specification.
+        track: The circuit driven.
+        trajectory: The exported run, one row per step.
+        lap_completed: Whether the run finished its lap.
+        checkpoints_hit: Checkpoints it reached.
+        dt: Control step (s).
+
+    Returns:
+        A one-line status.
+    """
+    if not lap_completed:
+        return f"{checkpoints_hit} checkpoints only"
+    lap_time = len(trajectory) * dt
+    reference = reference_lap(spec, track).time
+    return (
+        f"lap {lap_time:.2f} s, {gap_to_reference(lap_time, reference):+.1f} % "
+        f"on the {reference:.2f} s reference"
+    )
 
 
 def _trajectory_path(out_path: str, track_name: str, single: bool) -> Path:

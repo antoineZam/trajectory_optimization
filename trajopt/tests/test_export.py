@@ -104,3 +104,20 @@ def test_recorded_trajectory_excludes_the_reset_state():
     ), "final point is the reset state"
 
     vec_env.close()
+
+
+def test_an_exported_lap_is_measured_against_the_reference(track, vehicle_spec):
+    """A completed lap reports its time and its gap to the quasi-static optimum."""
+    from rl.optimal_line_finder import _export_status
+    from utils.lap_sim import reference_lap
+
+    reference = reference_lap(vehicle_spec, track).time
+    steps = int(round(1.1 * reference / 0.05))
+    status = _export_status(vehicle_spec, track, np.zeros((steps, 3)), True, 4, 0.05)
+
+    gap = 100.0 * (steps * 0.05 - reference) / reference
+    assert status == f"lap {steps * 0.05:.2f} s, {gap:+.1f} % on the {reference:.2f} s reference"
+    assert 9.5 < gap < 10.5
+    assert _export_status(vehicle_spec, track, np.zeros((10, 3)), False, 2, 0.05) == (
+        "2 checkpoints only"
+    )
