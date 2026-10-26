@@ -135,12 +135,13 @@ pour chacun un seul budget d'adhérence, partagé entre force longitudinale et
 force latérale (cercle de friction). Il représente :
 
 - la **propulsion** : tout le couple va à l'essieu arrière ;
-- le **transfert de charge longitudinal** `m·a·h/L`, avec un pas de retard,
-  le temps que la caisse plonge ;
+- le **transfert de charge longitudinal** `m·a·h/L`, qui suit l'accélération
+  avec un retard du premier ordre de 50 ms (`CHASSIS_RESPONSE_S`), le temps
+  que la caisse plonge ;
 - le **transfert de charge latéral** `m·a_y·h/t`, de la roue intérieure vers
   la roue extérieure de chaque essieu, réparti entre les essieux selon leur
-  raideur en roulis `k·t²/2`, avec le même pas de retard ; la roue intérieure
-  peut décoller ;
+  raideur en roulis `k·t²/2`, avec le même retard ; la roue intérieure peut
+  décoller ;
 - la **sensibilité à la charge** : le μ de chaque pneu baisse quand sa charge
   dépasse sa charge statique (appui aérodynamique, transferts), si bien qu'un
   essieu qui transfère de la charge perd de l'adhérence. La force μ·Fz plafonne
@@ -148,13 +149,41 @@ force latérale (cercle de friction). Il représente :
 - l'**ABS et l'antipatinage** : aucun essieu ne reçoit une demande
   longitudinale supérieure à son adhérence ;
 - une **boîte** qui engage le rapport donnant le plus de couple à la roue, et
-  un **rupteur** qui coupe le moteur sans toucher à la vitesse.
+  un **rupteur** qui coupe le moteur sans toucher à la vitesse ;
+- sous 3 m/s, la **bicyclette cinématique** : les pneus roulent là où ils
+  pointent (lacet `v·tan δ / L`), seule sous 1 m/s et mélangée au modèle
+  dynamique entre 1 et 3 m/s. Un angle de dérive divise par la vitesse
+  d'avance et ne veut plus rien dire à l'arrêt.
 
 Il ne représente pas les centres de roulis (l'axe de roulis est au sol, tout le
 transfert passe par les ressorts), les barres antiroulis à part des ressorts,
 l'aéro sensible à l'assiette, la dynamique de direction ni le temps de passage
 des rapports. La sensibilité à la charge est donc un paramètre effectif, calé
-sur des mesures.
+sur des mesures. Le carrossage et le pincement, sans effet sur un pneu de
+modèle bicyclette, ont été retirés de la configuration ; du centre de gravité,
+seule la hauteur est lue, et des inerties, seule celle de lacet.
+
+### Intégration
+
+`step_dynamics` avance d'un pas de contrôle (50 ms) en **sous-pas d'au plus
+5 ms** (`PHYSICS_DT`), commandes tenues. Les pneus sont très raides
+(≈ 100 kN/rad par essieu) et le mode latéral qu'ils fixent est rapide à basse
+vitesse : en un seul pas d'Euler de 50 ms, il était instable sous ≈ 4 m/s
+(rayon spectral 7 à 1 m/s) et oscillait d'un pas à l'autre jusqu'à 8 m/s. À
+200 Hz, le rayon spectral reste sous 0,9 de 1 à 88 m/s, sans oscillation, et
+diviser le sous-pas par deux ne déplace plus le temps au tour de référence.
+
+Les garde-fous (vitesse latérale, lacet, position, NaN) ne font pas partie du
+modèle : chaque déclenchement est compté, remonté dans l'`info` de fin
+d'épisode (`physics_clamps`, `physics_diverged`) et tracé dans TensorBoard
+(`physics/clamped_episodes`, `physics/diverged_episodes`). Une intégration
+qui diverge termine l'épisode au lieu de figer la voiture. Ces deux courbes
+doivent rester à zéro.
+
+Le moteur et l'environnement calculent sur des flottants Python : sur des
+scalaires, chaque appel numpy coûtait plus que l'arithmétique qu'il porte.
+Un pas d'environnement complet tient à ≈ 2 300 pas/s par worker, sous-pas
+compris.
 
 ### Calibration GT3
 
@@ -181,7 +210,7 @@ mesurée :
 | Manœuvre | Modèle | Référence |
 |---|---|---|
 | Vitesse de pointe | 292 km/h | 284-304 km/h, LMGT3 au Mans 2024-2026 [5] |
-| 0-200 km/h | 9,0 s | 10,2 s pour la 992 GT3 de route [8] |
+| 0-200 km/h | 9,1 s | 10,2 s pour la 992 GT3 de route [8] |
 | Freinage à 290 km/h | 2,44 g | 2,0-2,5 g, IMSA GTD 2025 [7] |
 | Virage à 90 km/h | 1,62 g | ≈ 1,6 g (estim.) |
 | Virage à 230 km/h | 1,93 g | 2 à 2,5 g (estim.) |
