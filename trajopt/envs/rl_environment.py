@@ -14,7 +14,7 @@ Observation Space (31D):
 
 Action Space (2D):
     - Pedal: [-1, 1], throttle above zero and brake below
-    - Steering command: [-1, 1] (maps to physical steering angle)
+    - Steering command: [-1, 1], a share of the steering the speed allows
 """
 from __future__ import annotations
 
@@ -682,9 +682,7 @@ class RacingEnv(gym.Env):
         prev_pedal = self.prev_pedal
         prev_steer = self.prev_steer
 
-        actual_steering_angle = prev_steer * self.vehicle_spec.max_steering_angle
-        max_steer_allowed = get_max_steering_angle(self.vehicle_spec, speed)
-        applied_steer = _clip(actual_steering_angle, max_steer_allowed)
+        applied_steer = prev_steer * get_max_steering_angle(self.vehicle_spec, speed)
 
         steering_angle_normalized = applied_steer / self.vehicle_spec.max_steering_angle
         # =====================================================================
@@ -859,8 +857,14 @@ class RacingEnv(gym.Env):
         throttle, brake = max(pedal, 0.0), max(-pedal, 0.0)
         steer_command = _clip(float(action[1]), 1.0)
 
-        # Convert steering command to angle
-        steer_angle = steer_command * self.vehicle_spec.max_steering_angle
+        # Convert steering command to angle, as a share of the steering the
+        # speed allows. As a share of full lock it was mostly dead travel: at
+        # 60 m/s the limiter passes 6.3 of the 24 degrees, so three quarters of
+        # the command range clipped to the same angle, and a policy's noise
+        # slammed the steering to its limit on 58% of the steps.
+        steer_angle = steer_command * get_max_steering_angle(
+            self.vehicle_spec, math.hypot(self.state.vx, self.state.vy)
+        )
 
         # Update physics
         clamps_before = tuple(CLAMP_EVENTS.values())

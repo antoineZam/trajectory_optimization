@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from physics.physics_engine import VehicleSpec, VehicleState
+from physics.physics_engine import VehicleSpec, VehicleState, get_max_steering_angle
 from utils.lap_sim import closed_curvature, smooth_closed
 from utils.track import Track
 
@@ -154,7 +154,8 @@ class PurePursuitController:
         alpha = np.arctan2(np.sin(alpha), np.cos(alpha))
 
         delta = np.arctan2(2.0 * self.spec.wheelbase * np.sin(alpha), max(ld, 1e-3))
-        steer_command = float(np.clip(delta / self.spec.max_steering_angle, -1.0, 1.0))
+        steer_limit = get_max_steering_angle(self.spec, speed)
+        steer_command = float(np.clip(delta / steer_limit, -1.0, 1.0))
 
         # --- Longitudinal: track the profile a little way ahead --------------
         # Look ahead in the profile so braking starts before the corner, not in it.
