@@ -26,6 +26,7 @@ network:
   pi_layers: [256, 256, 128]   # Policy network layers
   vf_layers: [256, 256, 128]   # Value function layers
   activation: tanh             # Activation function
+  log_std_init: -0.5         # initial action std 0.61, not SB3's 1.0
 
 # Environment parameters
 env:

@@ -84,6 +84,10 @@ class TrainingConfig:
     pi_layers: tuple = (256, 256, 128)
     vf_layers: tuple = (256, 256, 128)
     activation: str = "tanh"
+    # Log of the policy's initial action noise. SB3 starts it at 0, a std of
+    # 1 on actions that span [-1, 1]: a third of the steering samples hit the
+    # stop, which at 60 m/s is the steering limit, every step.
+    log_std_init: float = -0.5
 
     # Environment settings
     n_envs: int = DEFAULT_N_ENVS
@@ -141,6 +145,8 @@ class TrainingConfig:
                 kwargs["vf_layers"] = tuple(net_cfg["vf_layers"])
             if "activation" in net_cfg:
                 kwargs["activation"] = net_cfg["activation"]
+            if "log_std_init" in net_cfg:
+                kwargs["log_std_init"] = net_cfg["log_std_init"]
 
         return cls(**kwargs)
 
@@ -412,7 +418,8 @@ def train_and_export(
         net_arch=dict(
             pi=list(cfg.pi_layers),
             vf=list(cfg.vf_layers),
-        )
+        ),
+        log_std_init=cfg.log_std_init,
     )
 
     # Handle tensorboard_log - set to None if empty or not a valid path
@@ -749,6 +756,7 @@ def _print_training_info(
     print(f"  Policy layers: {cfg.pi_layers}")
     print(f"  Value layers: {cfg.vf_layers}")
     print(f"  Activation: {cfg.activation}")
+    print(f"  Initial action std: {np.exp(cfg.log_std_init):.2f}")
 
     # Track info
     print(f"\nTRACKS ({len(tracks)}, one drawn per episode):")

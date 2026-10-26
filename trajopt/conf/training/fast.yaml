@@ -26,6 +26,7 @@ network:
   pi_layers: [128, 128]
   vf_layers: [128, 128]
   activation: tanh
+  log_std_init: -0.5         # initial action std 0.61, not SB3's 1.0
 
 # More parallel environments for faster sample collection
 env:

@@ -128,3 +128,13 @@ def test_training_config_reads_the_observability_fields(preset: str):
     assert cfg.seed == data["seed"]
     assert cfg.save_freq == data["save_freq"]
     assert cfg.log_interval == data["log_interval"]
+
+
+@pytest.mark.parametrize("preset", TRAINING_PRESETS)
+def test_the_initial_action_noise_reaches_the_policy(preset: str):
+    """`network.log_std_init` must be parsed, not left at SB3's std of 1."""
+    with (CONF_DIR / "training" / preset).open(encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+
+    cfg = TrainingConfig.from_dict(data)
+    assert cfg.log_std_init == data["network"]["log_std_init"]
