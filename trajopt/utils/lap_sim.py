@@ -18,10 +18,14 @@ line it is a fair estimate of what the simulator allows, which is what
 """
 from __future__ import annotations
 
+import argparse
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
+import yaml
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
@@ -32,7 +36,15 @@ from physics.physics_engine import (
     get_max_steering_angle,
     steady_axle_grips,
 )
-from utils.track import Track
+from utils.track import Track, load_track_json
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+# The versioned reference laps, the vehicle they are computed for, and the
+# sample oval they cover besides the library.
+REFERENCE_LAPS_PATH = PROJECT_ROOT / "data" / "reference_laps.json"
+REFERENCE_VEHICLE_PATH = PROJECT_ROOT / "conf" / "vehicle" / "default.yaml"
+SAMPLE_TRACK_PATH = PROJECT_ROOT / "data" / "tracks" / "sample_track.json"
 
 # Fastest speed the cornering cap is searched up to (m/s), past any top speed.
 SPEED_CEILING_MPS = 120.0
@@ -401,3 +413,68 @@ def reference_lap(spec: VehicleSpec, track: Track, step: float = 1.0) -> Referen
 def gap_to_reference(lap_time: float, reference_time: float) -> float:
     """How much slower than the reference a lap is, in percent."""
     return 100.0 * (lap_time - reference_time) / reference_time
+
+
+def reference_circuits() -> dict[str, Track]:
+    """The circuits whose reference laps are versioned: the sample oval and the library.
+
+    Returns:
+        Each circuit by name, sampled every metre as training samples it.
+    """
+    from utils.track_library import LAYOUTS, build_track
+
+    oval = load_track_json(str(SAMPLE_TRACK_PATH), interpolation_resolution=None)
+    return {oval.name: oval, **{name: build_track(name) for name in LAYOUTS}}
+
+
+def reference_lap_record(spec: VehicleSpec, track: Track) -> dict[str, float]:
+    """One circuit's entry in the reference file, rounded to the hundredth."""
+    lap = reference_lap(spec, track)
+    return {
+        "length_m": round(track.lap_length, 1),
+        "centerline_s": round(lap.centerline_time, 2),
+        "racing_line_s": round(lap.racing_line_time, 2),
+    }
+
+
+def load_reference_laps(path: Path = REFERENCE_LAPS_PATH) -> dict[str, dict[str, float]]:
+    """The versioned reference laps, by circuit name."""
+    with open(path, encoding="utf-8") as handle:
+        laps: dict[str, dict[str, float]] = json.load(handle)["laps"]
+    return laps
+
+
+def main() -> None:
+    """CLI: recompute the reference laps of every circuit and write them out."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--out", type=Path, default=REFERENCE_LAPS_PATH)
+    args = parser.parse_args()
+
+    with open(REFERENCE_VEHICLE_PATH, encoding="utf-8") as handle:
+        spec = VehicleSpec.from_config(yaml.safe_load(handle))
+
+    laps = {}
+    for name, track in reference_circuits().items():
+        laps[name] = reference_lap_record(spec, track)
+        print(
+            f"{name:20s} {laps[name]['length_m']:7.0f} m  "
+            f"centerline {laps[name]['centerline_s']:7.2f} s  "
+            f"racing line {laps[name]['racing_line_s']:7.2f} s"
+        )
+
+    document = {
+        "vehicle": REFERENCE_VEHICLE_PATH.relative_to(PROJECT_ROOT).as_posix(),
+        "about": (
+            "Quasi-static lap times of utils/lap_sim.py, on the centerline and on the "
+            "minimum-curvature line. Regenerate with `python -m utils.lap_sim` after a "
+            "deliberate physics or vehicle change; tests/test_reference_laps.py fails "
+            "until then."
+        ),
+        "laps": laps,
+    }
+    args.out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    print(f"-> {args.out}")
+
+
+if __name__ == "__main__":
+    main()
