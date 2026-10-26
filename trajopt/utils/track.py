@@ -18,19 +18,21 @@ class Track:
     centerline: np.ndarray # shape (N, 2)
     width: float # uniform width for simplicity
     interpolation_resolution: int = 2000  # Default resolution
+    # Everything below is derived from the centerline on first use, so a
+    # worker only pays for the tracks it actually draws.
     # Interpolated track data for smooth boundaries
-    _interpolated_centerline: np.ndarray = None
-    _interpolated_left: np.ndarray = None
-    _interpolated_right: np.ndarray = None
+    _interpolated_centerline: np.ndarray | None = None
+    _interpolated_left: np.ndarray | None = None
+    _interpolated_right: np.ndarray | None = None
     # K-D Tree for fast spatial queries
-    _centerline_kdtree: cKDTree = None
-    _left_boundary_kdtree: cKDTree = None
-    _right_boundary_kdtree: cKDTree = None
+    _centerline_kdtree: cKDTree | None = None
+    _left_boundary_kdtree: cKDTree | None = None
+    _right_boundary_kdtree: cKDTree | None = None
     # Polygon for accurate inside/outside checks
-    _track_polygon: Polygon = None
+    _track_polygon: Polygon | None = None
     # Arc-length metadata (meters), derived from the interpolated centerline
-    _lap_length: float = None
-    _arc_step: float = None
+    _lap_length: float | None = None
+    _arc_step: float | None = None
 
     def __post_init__(self):
         # Allow lazy computation of interpolated track
@@ -40,12 +42,14 @@ class Track:
     def left_boundary(self) -> np.ndarray:
         if self._interpolated_left is None:
             self._compute_interpolated_track()
+        assert self._interpolated_left is not None
         return self._interpolated_left
 
     @property
     def right_boundary(self) -> np.ndarray:
         if self._interpolated_right is None:
             self._compute_interpolated_track()
+        assert self._interpolated_right is not None
         return self._interpolated_right
 
     @property
@@ -53,6 +57,7 @@ class Track:
         """Get high-resolution interpolated centerline for smooth path following."""
         if self._interpolated_centerline is None:
             self._compute_interpolated_track()
+        assert self._interpolated_centerline is not None
         return self._interpolated_centerline
 
     @property
@@ -60,6 +65,7 @@ class Track:
         """Total arc length of one lap along the interpolated centerline, in meters."""
         if self._lap_length is None:
             self._compute_interpolated_track()
+        assert self._lap_length is not None
         return self._lap_length
 
     @property
@@ -73,6 +79,7 @@ class Track:
         """
         if self._arc_step is None:
             self._compute_interpolated_track()
+        assert self._arc_step is not None
         return self._arc_step
 
     def index_offset_for_distance(self, distance: float) -> int:
@@ -177,6 +184,8 @@ class Track:
         """
         if self._interpolated_left is None:
             self._compute_interpolated_track()
+        assert self._left_boundary_kdtree is not None
+        assert self._right_boundary_kdtree is not None
 
         # Query K-D trees for closest distances
         dist_left, _ = self._left_boundary_kdtree.query(point, k=1)
@@ -188,7 +197,8 @@ class Track:
         """Check if point is inside interpolated track boundaries using a robust polygon check."""
         if self._track_polygon is None:
             self._compute_interpolated_track()
-        return self._track_polygon.contains(Point(point))
+        assert self._track_polygon is not None
+        return bool(self._track_polygon.contains(Point(point)))
 
     def closest_index(self, point: np.ndarray) -> int:
         """Index of the nearest interpolated centerline sample to `point`.
@@ -204,6 +214,7 @@ class Track:
         """
         if self._centerline_kdtree is None:
             self._compute_interpolated_track()
+        assert self._centerline_kdtree is not None
         _, closest_idx = self._centerline_kdtree.query(point, k=1)
         return int(closest_idx)
 

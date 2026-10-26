@@ -57,6 +57,7 @@ def test_track_polygon_is_valid_at_every_width(track: Track, multiplier: float):
     widened.is_point_inside_track(widened.interpolated_centerline[0])  # force build
 
     polygon = widened._track_polygon
+    assert polygon is not None
     assert polygon.is_valid, f"invalid track polygon at {multiplier}x"
     # A track is an annulus: an outer ring with the inner boundary as a hole.
     assert len(polygon.interiors) == 1
