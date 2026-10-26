@@ -128,6 +128,57 @@ terminal et son poids relatif diminue (15 points contre 700 de récompense de
 progression à Spa). C'est `gamma` qu'il faut augmenter pour qu'il porte plus
 loin, pas le barème.
 
+## Référence d'optimalité
+
+`utils/lap_sim.py` calcule le **temps au tour quasi statique** d'une ligne : la
+voiture est à tout instant sur l'une de ses trois limites — l'adhérence en
+virage, la pleine charge dans la limite de motricité, le plein freinage dans
+la limite d'adhérence des deux essieux — et le profil de vitesse est le plus
+rapide qui les respecte toutes (plafond en virage, passe avant en
+accélération, passe arrière en freinage). Il reprend le modèle de charge du
+moteur physique : appui sur sa répartition, transferts de tangage et de
+roulis, sensibilité à la charge, boîte, rupteur, couple de freinage. Les tests
+le recoupent avec le moteur dynamique : 130,0 m contre 129,8 m pour freiner de
+290 à 100 km/h, 8,99 s contre 9,00 s pour le 0-200 km/h, 1,64 g contre 1,62 g
+d'adhérence latérale à 90 km/h.
+
+La ligne de référence est la **ligne à courbure minimale** : chaque point de
+la ligne médiane se déplace le long de sa normale, à une demi-voie plus 0,5 m
+des bords, de façon à minimiser la somme des carrés des courbures (programme
+quadratique sous contraintes de boîte, résolu par Newton projeté). Le temps
+quasi statique est optimiste pour sa ligne (pilote parfait, aucun transitoire)
+et la ligne à courbure minimale n'est pas tout à fait la plus rapide : c'est un
+ordre de grandeur fiable de ce que le simulateur permet, pas un record.
+
+| Circuit | Longueur | Ligne médiane | Ligne à courbure min. | Gain |
+|---|---|---|---|---|
+| `oval` | 607 m | 16,22 s | 15,82 s | 2,5 % |
+| `indianapolis_oval` | 4022 m | 55,85 s | 54,22 s | 3,0 % |
+| `brands_hatch_indy` | 1929 m | 45,79 s | 39,52 s | 15,9 % |
+| `red_bull_ring` | 4318 m | 91,30 s | 81,23 s | 12,4 % |
+| `monza` | 5794 m | 110,20 s | 99,99 s | 10,2 % |
+| `spa_francorchamps` | 7004 m | 141,97 s | 128,49 s | 10,5 % |
+| `silverstone` | 5891 m | 123,85 s | 111,86 s | 10,7 % |
+| `catalunya` | 4675 m | 102,79 s | 89,78 s | 14,5 % |
+| `hockenheim` | 4573 m | 99,12 s | 86,75 s | 14,3 % |
+| `zandvoort` | 4258 m | 99,37 s | 87,53 s | 13,5 % |
+| `hungaroring` | 4381 m | 104,93 s | 93,42 s | 12,3 % |
+| `interlagos` | 4309 m | 95,05 s | 84,11 s | 13,0 % |
+| `monaco_street` | 3255 m | 98,58 s | 85,99 s | 14,6 % |
+
+Ces temps sont versionnés dans `data/reference_laps.json` et recalculés par
+`tests/test_reference_laps.py` : un changement de physique ou de voiture fait
+échouer la suite tant que le fichier n'est pas régénéré.
+
+```bash
+poetry run python -m utils.lap_sim   # réécrit data/reference_laps.json
+```
+
+L'export d'un entraînement indique pour chaque tour complet son **écart à la
+référence** en pourcentage, calculé pour la voiture entraînée. Le tour exporté
+part arrêté ou presque (`min_speed`), la référence est un tour lancé : une
+partie de l'écart est le départ.
+
 ## Modèle véhicule
 
 `physics/physics_engine.py` est un modèle bicyclette plan : deux essieux, et
