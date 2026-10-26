@@ -144,6 +144,34 @@ class TrainingConfig:
         return cls(**kwargs)
 
 
+class PhysicsHealthCallback(BaseCallback):
+    """Log how often episodes ran on clamped or diverged physics.
+
+    Each worker counts its own safety-clamp trips and reports them with every
+    finished episode; this turns those reports into two TensorBoard curves,
+    the share of a rollout's episodes in which a clamp engaged and the share
+    that ended on a failed integration. Both should sit at zero: anything
+    else means the policy is learning in a regime the tyre model does not
+    describe.
+    """
+
+    def _on_rollout_start(self) -> None:
+        self._episodes = self._clamped = self._diverged = 0
+
+    def _on_step(self) -> bool:
+        for done, info in zip(self.locals["dones"], self.locals["infos"], strict=True):
+            if done and "physics_clamps" in info:
+                self._episodes += 1
+                self._clamped += any(info["physics_clamps"].values())
+                self._diverged += bool(info["physics_diverged"])
+        return True
+
+    def _on_rollout_end(self) -> None:
+        if self._episodes:
+            self.logger.record("physics/clamped_episodes", self._clamped / self._episodes)
+            self.logger.record("physics/diverged_episodes", self._diverged / self._episodes)
+
+
 def load_tracks(
     track_paths: str | Sequence[str], arc_step: float = DEFAULT_ARC_STEP
 ) -> list[Track]:
@@ -423,7 +451,7 @@ def train_and_export(
     model_dir = os.path.join(os.path.dirname(out_path), "saved_model")
     os.makedirs(model_dir, exist_ok=True)
 
-    callbacks: list[BaseCallback] = []
+    callbacks: list[BaseCallback] = [PhysicsHealthCallback()]
     if cfg.save_freq > 0:
         # save_freq counts calls per env, so divide to get global timesteps
         callbacks.append(
@@ -438,7 +466,7 @@ def train_and_export(
 
     model.learn(
         total_timesteps=cfg.timesteps,
-        callback=CallbackList(callbacks) if callbacks else None,
+        callback=CallbackList(callbacks),
         log_interval=cfg.log_interval,
     )
 

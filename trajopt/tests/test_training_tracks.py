@@ -142,3 +142,35 @@ def test_the_centerline_resolution_follows_the_track(tmp_path):
 def test_an_empty_track_list_is_rejected():
     with pytest.raises(ValueError, match="no track paths"):
         load_tracks([])
+
+
+def test_physics_health_is_logged_per_rollout():
+    """Clamped and diverged episodes reach the logger as shares of a rollout."""
+    from types import SimpleNamespace
+
+    from rl.optimal_line_finder import PhysicsHealthCallback
+
+    recorded: dict[str, float] = {}
+    model = SimpleNamespace(
+        num_timesteps=0,
+        logger=SimpleNamespace(record=lambda key, value: recorded.__setitem__(key, value)),
+    )
+    callback = PhysicsHealthCallback()
+    callback.init_callback(model)  # type: ignore[arg-type]
+
+    clean = {"physics_clamps": {"yaw_rate": 0, "non_finite": 0}, "physics_diverged": False}
+    clamped = {"physics_clamps": {"yaw_rate": 3, "non_finite": 0}, "physics_diverged": False}
+    diverged = {"physics_clamps": {"yaw_rate": 0, "non_finite": 1}, "physics_diverged": True}
+
+    callback.on_rollout_start()
+    for dones, infos in (
+        ([False, False], [{}, {}]),
+        ([True, False], [clean, {}]),
+        ([True, True], [clamped, diverged]),
+        ([False, True], [{}, clean]),
+    ):
+        callback.locals = {"dones": dones, "infos": infos}
+        callback.on_step()
+    callback.on_rollout_end()
+
+    assert recorded == {"physics/clamped_episodes": 0.5, "physics/diverged_episodes": 0.25}
