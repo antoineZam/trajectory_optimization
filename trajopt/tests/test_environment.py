@@ -214,6 +214,27 @@ def test_lookahead_points_are_at_the_requested_distances(env: RacingEnv):
     np.testing.assert_allclose(distances, expected, rtol=0.25)
 
 
+def test_the_corner_after_a_long_straight_shows_before_braking(vehicle_spec):
+    """At the braking point of Monza's first chicane the observation must show it.
+
+    The car brakes from 75 m/s for ~125 m and the chicane starts ~120 m after
+    the braking point: the four lookahead points, ending at 100 m, did not
+    move by a tenth of a degree there. The curvature ahead must.
+    """
+    from utils.track_library import build_track
+
+    monza = build_track("monza")
+    env = RacingEnv(track=monza, veh_spec=vehicle_spec, enable_telemetry=False)
+    env.reset(seed=0)
+    braking_point = monza.index_offset_for_distance(990.0)
+    curvature = np.array(env._curvature_ahead(braking_point))
+
+    assert np.all(np.abs(curvature[:7]) < 1e-3), "the straight must read straight"
+    assert np.max(np.abs(curvature)) > 0.1, f"the chicane does not show: {curvature}"
+    # The chicane's first corner is a right-hander: negative curvature
+    assert curvature[np.argmax(np.abs(curvature) > 0.1)] < 0.0
+
+
 def test_a_full_lap_awards_all_checkpoints_and_completes(env: RacingEnv):
     """Driving one full lap must award every checkpoint and set lap_completed.
 

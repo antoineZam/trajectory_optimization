@@ -4,10 +4,12 @@ Racing Environment for Trajectory Optimization using Reinforcement Learning.
 This environment implements a racing simulation where an RL agent learns to
 drive a vehicle around a track as fast as possible while staying within boundaries.
 
-Observation Space (20D):
+Observation Space (32D):
     - Vehicle Dynamics (5D): speed, lateral velocity, yaw rate, slip angle, steering
     - Track Position (4D): lateral offset, heading error, boundary distances
     - Lookahead (8D): 4 points ahead in vehicle-relative polar coordinates
+    - Curvature Ahead (12D): the centerline's mean curvature over 12 stretches
+      reaching 250 m ahead
     - Control Context (3D): previous throttle, brake, steer
 
 Action Space (3D):
@@ -165,8 +167,23 @@ class RacingEnv(gym.Env):
     # read it as a lap-specific memory -- one more thing that cannot carry over.
     TRACK_POSITION_DIM = 4
     LOOKAHEAD_DIM = 8  # 4 points × 2 (distance, angle)
+    # The corner a braking zone is for: from 75 m/s a GT3 brakes for up to
+    # 140 m, and the four lookahead points end at 100 m, so at the braking
+    # point of every heavy stop in the library they deviated by less than
+    # 0.1 degree. The curvature ahead reaches past any braking distance, finely
+    # near the car and coarsely far from it, each bin the stretch's mean
+    # curvature so that no corner falls between two samples.
+    CURVATURE_BINS_M = (0.0, 10.0, 20.0, 30.0, 45.0, 60.0, 80.0, 100.0, 125.0, 150.0,
+                        180.0, 215.0, 250.0)
+    CURVATURE_DIM = len(CURVATURE_BINS_M) - 1
+    # Curvature is observed as curvature x this radius: the tightest corner
+    # of the library, a 10 m hairpin, reads 1.
+    CURVATURE_SCALE_M = 10.0
     CONTROL_CONTEXT_DIM = 3
-    OBS_DIM = VEHICLE_DYNAMICS_DIM + TRACK_POSITION_DIM + LOOKAHEAD_DIM + CONTROL_CONTEXT_DIM  # 20
+    OBS_DIM = (
+        VEHICLE_DYNAMICS_DIM + TRACK_POSITION_DIM + LOOKAHEAD_DIM + CURVATURE_DIM
+        + CONTROL_CONTEXT_DIM
+    )  # 32
 
     # Number of lookahead points
     NUM_LOOKAHEAD_POINTS = 4
@@ -336,6 +353,9 @@ class RacingEnv(gym.Env):
             0.0, -1.0,   # Point 3
             0.0, -1.0,   # Point 4
 
+            # Curvature Ahead (12D), curvature x CURVATURE_SCALE_M
+            *([-2.0] * self.CURVATURE_DIM),
+
             # Control Context (3D)
             0.0,    # prev_throttle [0, 1]
             0.0,    # prev_brake [0, 1]
@@ -361,6 +381,9 @@ class RacingEnv(gym.Env):
             1.0, 1.0,
             1.0, 1.0,
             1.0, 1.0,
+
+            # Curvature Ahead (12D)
+            *([2.0] * self.CURVATURE_DIM),
 
             # Control Context (3D)
             1.0,    # prev_throttle
@@ -557,6 +580,21 @@ class RacingEnv(gym.Env):
 
         return np.array(lookahead_data, dtype=np.float32)
 
+    def _curvature_ahead(self, closest_idx: int) -> list[float]:
+        """The centerline's mean curvature over each CURVATURE_BINS_M stretch ahead.
+
+        Args:
+            closest_idx: Centerline index the stretches start from.
+
+        Returns:
+            Curvature x CURVATURE_SCALE_M per stretch, held within [-2, 2].
+        """
+        bins = self.CURVATURE_BINS_M
+        return [
+            _clip(self.track.mean_curvature(closest_idx, begin, end) * self.CURVATURE_SCALE_M, 2.0)
+            for begin, end in zip(bins[:-1], bins[1:], strict=True)
+        ]
+
     # =========================================================================
     # Observation Computation
     # =========================================================================
@@ -631,6 +669,12 @@ class RacingEnv(gym.Env):
         lookahead_flat = lookahead_data.flatten()  # 8 values
 
         # =====================================================================
+        # Curvature Ahead (12D)
+        # =====================================================================
+
+        curvature_ahead = self._curvature_ahead(track_state["closest_idx"])
+
+        # =====================================================================
         # Control Context (3D)
         # =====================================================================
 
@@ -663,6 +707,9 @@ class RacingEnv(gym.Env):
 
             # Lookahead (8D)
             *lookahead_flat,
+
+            # Curvature Ahead (12D)
+            *curvature_ahead,
 
             # Control Context (3D)
             prev_throttle,

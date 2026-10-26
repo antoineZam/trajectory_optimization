@@ -771,6 +771,8 @@ def _print_training_info(
     print("  Vehicle Dynamics (5D): speed, lateral vel, yaw rate, slip angle, steering")
     print("  Track Position (4D): lateral offset, heading error, boundaries")
     print("  Lookahead (8D): 4 points ahead (distance, angle)")
+    print(f"  Curvature Ahead ({RacingEnv.CURVATURE_DIM}D): mean curvature of the stretches "
+          f"to {RacingEnv.CURVATURE_BINS_M[-1]:.0f} m")
     print("  Control Context (3D): prev throttle, brake, steer")
 
     # Vectorization
