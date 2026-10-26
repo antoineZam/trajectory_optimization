@@ -369,14 +369,15 @@ class RacingEnv(gym.Env):
         The vehicle moves at most `max_speed * dt` per step -- 2.5 m at the
         default 50 m/s and dt 0.05, about 8 samples at the default arc step --
         so the answer is almost always a few indices from the previous one.
-        Searching a window around it is O(1) instead of a scan over all 2000
-        samples, which cost ~14% of the step budget.
+        Walking downhill from it, at most SEARCH_WINDOW samples either way, is
+        O(1) instead of a scan over all 2000 samples, which cost ~14% of the
+        step budget.
 
-        The window is a shortcut, never a different answer. Two conditions
-        must both hold for its result to be accepted:
+        The walk is a shortcut, never a different answer. Two conditions must
+        both hold for its result to be accepted:
 
-        * the minimum is interior, not on an edge -- an edge minimum means the
-          true closest sample is probably just outside the window;
+        * the walk stopped inside the window, not at its edge -- an edge
+          minimum means the true closest sample is probably just beyond it;
         * the point is within one track width of the sample found. Distance to
           a closed centerline has a local minimum against *every* branch of
           the track, so a point far inside the infield of this oval sits in a
@@ -399,17 +400,20 @@ class RacingEnv(gym.Env):
 
         if self._last_closest_idx is not None and 2 * self.SEARCH_WINDOW + 1 < n:
             px, py = float(position[0]), float(position[1])
-            first = self._last_closest_idx - self.SEARCH_WINDOW
-            local, best = 0, math.inf
-            for k in range(2 * self.SEARCH_WINDOW + 1):
-                i = (first + k) % n
-                dx, dy = xs[i] - px, ys[i] - py
-                distance_sq = dx * dx + dy * dy
-                if distance_sq < best:
-                    local, best = k, distance_sq
-            interior = 0 < local < 2 * self.SEARCH_WINDOW
+            i = self._last_closest_idx
+            best = (xs[i] - px) ** 2 + (ys[i] - py) ** 2
+            interior = True
+            for direction in (1, -1):
+                for _ in range(self.SEARCH_WINDOW):
+                    j = (i + direction) % n
+                    distance_sq = (xs[j] - px) ** 2 + (ys[j] - py) ** 2
+                    if distance_sq >= best:
+                        break
+                    i, best = j, distance_sq
+                else:
+                    interior = False
             if interior and best <= self.track.width ** 2:
-                closest_idx = (first + local) % n
+                closest_idx = i
 
         if closest_idx is None:
             closest_idx = self.track.closest_index(position)
