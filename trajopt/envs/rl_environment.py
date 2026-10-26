@@ -118,6 +118,13 @@ class RLConfig:
     # Wheels that must stay inside the track; below this the episode ends.
     wheels_required_inside: int = 2
 
+    # An episode that covers less than stall_distance metres of track in any
+    # stall_window seconds ends as a failure. Without it a stopped car ran
+    # out the whole budget -- three laps' worth of steps at 25 m/s -- teaching
+    # nothing, and parking was a way to never pay the termination penalty.
+    stall_window: float = 5.0
+    stall_distance: float = 10.0
+
     # Initial-state randomization. Off gives a deterministic start on the
     # centerline at the start line, which is what the export needs for a
     # comparable lap; on spreads episodes over the whole track.
@@ -299,11 +306,16 @@ class RacingEnv(gym.Env):
         self.physics_events: dict[str, int] = dict.fromkeys(CLAMP_EVENTS, 0)
         self.physics_diverged = False
 
+        # Where the current stall window began: its step and the progress then
+        self.stalled = False
+        self._stall_window_start = (0, 0.0)
+
         # Statistics
         self.termination_stats = {
             "wheel_violations": 0,
             "off_track": 0,
             "physics_diverged": 0,
+            "stalled": 0,
             "max_steps": 0,
             "lap_completed": 0,
             "total_episodes": 0,
@@ -827,6 +839,8 @@ class RacingEnv(gym.Env):
         self.current_checkpoint = 0
         self.physics_events = dict.fromkeys(CLAMP_EVENTS, 0)
         self.physics_diverged = False
+        self.stalled = False
+        self._stall_window_start = (0, 0.0)
 
         # Reset control history
         self.prev_pedal = 0.0
@@ -1141,6 +1155,11 @@ class RacingEnv(gym.Env):
             terminated = True
             self.termination_stats["physics_diverged"] += 1
 
+        # The car has stopped making progress
+        if self._has_stalled():
+            terminated = True
+            self.termination_stats["stalled"] += 1
+
         # Episode limits.
         # A finished lap is a task-terminal state, not a time-limit
         # truncation: reporting it as truncated makes SB3 bootstrap V(s')
@@ -1154,6 +1173,24 @@ class RacingEnv(gym.Env):
             self.termination_stats["max_steps"] += 1
 
         return terminated, truncated
+
+    def _has_stalled(self) -> bool:
+        """Close a stall window if one has elapsed, and say whether it was wasted.
+
+        Windows are back to back, so this is checked once every
+        `cfg.stall_window` seconds, on the step that ends the window.
+
+        Returns:
+            True if the window just ended covered under `cfg.stall_distance`.
+        """
+        window_steps = max(1, round(self.cfg.stall_window / self.cfg.dt))
+        start_step, start_progress = self._stall_window_start
+        if self.step_count - start_step < window_steps:
+            return False
+        covered = (self.cumulative_progress - start_progress) * self.track.lap_length
+        self._stall_window_start = (self.step_count, self.cumulative_progress)
+        self.stalled = covered < self.cfg.stall_distance
+        return self.stalled
 
     def _count_wheels_inside_track(self) -> int:
         """Count how many wheels are within half the track width of its centerline."""
@@ -1231,6 +1268,8 @@ class RacingEnv(gym.Env):
             reason = "lap_completed"
         elif self.physics_diverged:
             reason = "physics_diverged"
+        elif self.stalled:
+            reason = "stalled"
         elif self.step_count >= self.max_steps:
             reason = "max_steps"
         else:
@@ -1254,6 +1293,7 @@ class RacingEnv(gym.Env):
         print(f"Wheel violations: {self.termination_stats['wheel_violations']}")
         print(f"Off track: {self.termination_stats['off_track']}")
         print(f"Physics diverged: {self.termination_stats['physics_diverged']}")
+        print(f"Stalled: {self.termination_stats['stalled']}")
         print(f"Max steps: {self.termination_stats['max_steps']}")
         print(f"Lap completed: {self.termination_stats['lap_completed']}")
         print(f"{'='*50}")

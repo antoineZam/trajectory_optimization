@@ -589,3 +589,33 @@ def test_a_diverged_integration_ends_the_episode(track, vehicle_spec, monkeypatc
     assert terminated and not truncated
     assert info["physics_diverged"]
     assert info["physics_clamps"]["non_finite"] == 1
+
+
+def test_a_car_that_stops_making_progress_ends_its_episode(track, vehicle_spec):
+    """Braked to a standstill, the episode ends at the next stall check, as a failure."""
+    env = RacingEnv(track=track, veh_spec=vehicle_spec, cfg=RLConfig(randomize_reset=False),
+                    enable_telemetry=False)
+    env.reset(seed=0)
+    window = round(env.cfg.stall_window / env.cfg.dt)
+
+    for step in range(1, 3 * window + 1):
+        _, reward, terminated, truncated, _ = env.step(np.array([-1.0, 0.0], dtype=np.float32))
+        if terminated or truncated:
+            break
+
+    assert terminated and not truncated
+    assert env.stalled
+    assert step % window == 0, "the stall must be caught on a window boundary"
+    assert reward < 0.0, "stalling must pay the termination penalty"
+
+
+def test_a_moving_car_never_stalls(env: RacingEnv):
+    """The reference controller covers a lap without tripping the stall check."""
+    controller = PurePursuitController(env.track, env.vehicle_spec)
+    env.reset(seed=0)
+    for _ in range(env.max_steps):
+        _, _, terminated, truncated, _ = env.step(controller.act(env.state))
+        if terminated or truncated:
+            break
+
+    assert env.lap_completed and not env.stalled

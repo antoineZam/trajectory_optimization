@@ -49,6 +49,9 @@ checkpoint_spacing: 150.0   # metres; 150 m is the spacing 4 checkpoints give
 
 # --- Termination --------------------------------------------------------------
 wheels_required_inside: 2   # Below this many wheels on track, the episode ends
+stall_window: 5.0           # s; an episode covering under stall_distance in any
+stall_distance: 10.0        # such window ends as a failure, instead of parking
+                            # until the budget runs out
 
 # --- Initial-state randomization ----------------------------------------------
 # reset() used to always place the vehicle at centerline[0] at 5 m/s with no
