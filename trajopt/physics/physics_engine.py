@@ -267,7 +267,7 @@ def get_max_speed_for_gear(spec: VehicleSpec, gear: int) -> float:
     # RPM → rad/s → wheel speed → vehicle speed
     max_wheel_omega = spec.rpm_limiter / 9.5493  # RPM to rad/s
     max_wheel_speed = max_wheel_omega / total_ratio  # Account for gear reduction
-    return max_wheel_speed * spec.wheel_radius  # Linear speed
+    return float(max_wheel_speed * spec.wheel_radius)  # Linear speed
 
 
 def best_gear(spec: VehicleSpec, speed: float) -> int:

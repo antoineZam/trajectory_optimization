@@ -71,7 +71,8 @@ def _closed_curvature(points: np.ndarray, arc_step: float) -> np.ndarray:
 
     numerator = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
     denominator = np.power(np.sum(d1 ** 2, axis=1), 1.5)
-    return numerator / np.maximum(denominator, 1e-12)
+    curvature: np.ndarray = numerator / np.maximum(denominator, 1e-12)
+    return curvature
 
 
 def _moving_average_periodic(values: np.ndarray, window: int) -> np.ndarray:
@@ -111,7 +112,7 @@ def compute_speed_profile(
     a_lat = cfg.lat_accel_fraction * spec.mu0 * GRAVITY
     with np.errstate(divide="ignore"):
         v_curve = np.sqrt(a_lat / np.maximum(curvature, 1e-9))
-    profile = np.clip(v_curve, cfg.min_speed, cfg.max_speed)
+    profile: np.ndarray = np.clip(v_curve, cfg.min_speed, cfg.max_speed)
 
     # Backward pass: enforce v[i]^2 <= v[i+1]^2 + 2*a*ds around the closed loop.
     # Two sweeps are enough for the seam to converge on a closed track.
