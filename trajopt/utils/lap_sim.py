@@ -126,7 +126,7 @@ def closed_curvature(points: np.ndarray, step: float) -> np.ndarray:
     return curvature
 
 
-def _smooth_closed(values: np.ndarray, window: int) -> np.ndarray:
+def smooth_closed(values: np.ndarray, window: int) -> np.ndarray:
     """Circular moving average over `window` samples."""
     if window <= 1:
         return values
@@ -252,7 +252,7 @@ def speed_profile(spec: VehicleSpec, line: np.ndarray, step: float = 1.0) -> Spe
     points = resample_closed(line, step)
     edges = np.diff(np.vstack([points, points[:1]]), axis=0)
     spacing = float(np.mean(np.linalg.norm(edges, axis=1)))
-    curvature = _smooth_closed(
+    curvature = smooth_closed(
         closed_curvature(points, spacing), max(1, int(round(CURVATURE_SMOOTHING_M / spacing)))
     )
     caps = _cornering_caps(spec, curvature)

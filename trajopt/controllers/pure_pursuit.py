@@ -26,6 +26,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from physics.physics_engine import VehicleSpec, VehicleState
+from utils.lap_sim import closed_curvature, smooth_closed
 from utils.track import Track
 
 GRAVITY = 9.81
@@ -53,38 +54,6 @@ class PurePursuitConfig:
     brake_deadband: float = 1.0      # m/s of excess tolerated before braking
 
 
-def _closed_curvature(points: np.ndarray, arc_step: float) -> np.ndarray:
-    """Signed curvature of a closed polyline, via periodic central differences.
-
-    Args:
-        points: (N, 2) closed centerline samples, uniformly spaced.
-        arc_step: Arc length between consecutive samples, in meters.
-
-    Returns:
-        (N,) array of curvature in 1/m.
-    """
-    # np.gradient is not periodic, so roll explicitly to wrap the seam.
-    d1 = (np.roll(points, -1, axis=0) - np.roll(points, 1, axis=0)) / (2.0 * arc_step)
-    d2 = (
-        np.roll(points, -1, axis=0) - 2.0 * points + np.roll(points, 1, axis=0)
-    ) / (arc_step ** 2)
-
-    numerator = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
-    denominator = np.power(np.sum(d1 ** 2, axis=1), 1.5)
-    curvature: np.ndarray = numerator / np.maximum(denominator, 1e-12)
-    return curvature
-
-
-def _moving_average_periodic(values: np.ndarray, window: int) -> np.ndarray:
-    """Circular moving average, used to damp spline curvature noise."""
-    if window <= 1:
-        return values
-    kernel = np.ones(window) / window
-    padded = np.concatenate([values[-window:], values, values[:window]])
-    smoothed = np.convolve(padded, kernel, mode="same")
-    return smoothed[window:-window]
-
-
 def compute_speed_profile(
     track: Track,
     spec: VehicleSpec,
@@ -105,8 +74,8 @@ def compute_speed_profile(
     centerline = track.interpolated_centerline
     arc_step = track.arc_step
 
-    curvature = _closed_curvature(centerline, arc_step)
-    curvature = np.abs(_moving_average_periodic(curvature, cfg.curvature_smoothing))
+    curvature = closed_curvature(centerline, arc_step)
+    curvature = np.abs(smooth_closed(curvature, cfg.curvature_smoothing))
 
     # Cornering limit: v = sqrt(a_lat / kappa)
     a_lat = cfg.lat_accel_fraction * spec.mu0 * GRAVITY
