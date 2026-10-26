@@ -179,6 +179,48 @@ class PhysicsHealthCallback(BaseCallback):
             self.logger.record("physics/diverged_episodes", self._diverged / self._episodes)
 
 
+class LapMetricsCallback(BaseCallback):
+    """Log how a rollout's episodes ended: laps, checkpoints, lap times, causes.
+
+    SB3's own curves are the episode return and length, neither of which says
+    whether a lap was ever completed -- a long episode can be a careful lap or
+    a car crawling until its budget ran out. These are per rollout:
+
+    - `laps/completion_rate`: share of episodes that finished a lap;
+    - `laps/checkpoint_share`: mean share of a lap's checkpoints reached;
+    - `laps/lap_time`: mean time of the laps completed, when there were any;
+    - `laps/ended_<outcome>`: share of episodes that ended each way.
+
+    Episodes start anywhere on the lap at a random speed, so lap times are a
+    trend to follow, not a result to compare with the reference.
+    """
+
+    def _on_rollout_start(self) -> None:
+        self._outcomes: dict[str, int] = {}
+        self._checkpoint_share = 0.0
+        self._lap_times: list[float] = []
+
+    def _on_step(self) -> bool:
+        for done, info in zip(self.locals["dones"], self.locals["infos"], strict=True):
+            if done and "outcome" in info:
+                self._outcomes[info["outcome"]] = self._outcomes.get(info["outcome"], 0) + 1
+                self._checkpoint_share += info["checkpoint_share"]
+                if "lap_time" in info:
+                    self._lap_times.append(info["lap_time"])
+        return True
+
+    def _on_rollout_end(self) -> None:
+        episodes = sum(self._outcomes.values())
+        if not episodes:
+            return
+        self.logger.record("laps/completion_rate", len(self._lap_times) / episodes)
+        self.logger.record("laps/checkpoint_share", self._checkpoint_share / episodes)
+        if self._lap_times:
+            self.logger.record("laps/lap_time", float(np.mean(self._lap_times)))
+        for outcome, count in self._outcomes.items():
+            self.logger.record(f"laps/ended_{outcome}", count / episodes)
+
+
 def load_tracks(
     track_paths: str | Sequence[str], arc_step: float = DEFAULT_ARC_STEP
 ) -> list[Track]:
@@ -459,7 +501,7 @@ def train_and_export(
     model_dir = os.path.join(os.path.dirname(out_path), "saved_model")
     os.makedirs(model_dir, exist_ok=True)
 
-    callbacks: list[BaseCallback] = [PhysicsHealthCallback()]
+    callbacks: list[BaseCallback] = [PhysicsHealthCallback(), LapMetricsCallback()]
     if cfg.save_freq > 0:
         # save_freq counts calls per env, so divide to get global timesteps
         callbacks.append(

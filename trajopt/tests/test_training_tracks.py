@@ -174,3 +174,36 @@ def test_physics_health_is_logged_per_rollout():
     callback.on_rollout_end()
 
     assert recorded == {"physics/clamped_episodes": 0.5, "physics/diverged_episodes": 0.25}
+
+
+def test_lap_metrics_are_logged_per_rollout():
+    """Completion rate, checkpoint share, lap time and causes reach the logger."""
+    from types import SimpleNamespace
+
+    from rl.optimal_line_finder import LapMetricsCallback
+
+    recorded: dict[str, float] = {}
+    model = SimpleNamespace(
+        num_timesteps=0,
+        logger=SimpleNamespace(record=lambda key, value: recorded.__setitem__(key, value)),
+    )
+    callback = LapMetricsCallback()
+    callback.init_callback(model)  # type: ignore[arg-type]
+
+    lap = {"outcome": "lap_completed", "checkpoint_share": 1.0, "lap_time": 60.0}
+    crash = {"outcome": "wheel_violation", "checkpoint_share": 0.25}
+
+    callback.on_rollout_start()
+    for dones, infos in (([True, False], [lap, {}]), ([False, True], [{}, crash])):
+        callback.locals = {"dones": dones, "infos": infos}
+        callback.on_step()
+    callback.on_rollout_end()
+
+    assert recorded == {
+        "laps/completion_rate": 0.5,
+        "laps/checkpoint_share": 0.625,
+        "laps/lap_time": 60.0,
+        "laps/ended_lap_completed": 0.5,
+        "laps/ended_wheel_violation": 0.5,
+    }
+
