@@ -19,6 +19,7 @@ from physics.physics_engine import (
     VehicleState,
     aero_forces,
     axle_grip,
+    best_gear,
     get_max_speed_for_gear,
     get_max_steering_angle,
     reset_clamp_events,
@@ -73,6 +74,47 @@ def test_yaw_mode_is_damped_not_divergent(vehicle_spec: VehicleSpec, speed: floa
     assert abs(state.yaw_rate) < 0.1 * initial, (
         f"yaw rate grew from {initial} to {state.yaw_rate} at {speed} m/s"
     )
+
+
+@pytest.mark.parametrize("speed", [1.0, 2.0, 3.0, 5.0, 8.0, 15.0, 30.0, 60.0, 88.0])
+def test_one_step_shrinks_any_lateral_disturbance(vehicle_spec: VehicleSpec, speed: float):
+    """The step's map on (vy, yaw rate) must have a spectral radius below 1.
+
+    Integrated in a single 50 ms Euler step, the stiff tyres made the lateral
+    mode unstable below ~4 m/s -- a radius of 7 at 1 m/s -- right next to the
+    5 m/s every exported lap starts from.
+    """
+    def after(vy: float, yaw_rate: float) -> np.ndarray:
+        state = _state(vx=speed, vy=vy, yaw_rate=yaw_rate, gear=best_gear(vehicle_spec, speed))
+        stepped = step_dynamics(vehicle_spec, state, DT, 0.0, 0.0, 0.0)
+        return np.array([stepped.vy, stepped.yaw_rate])
+
+    eps = 1e-4
+    base = after(0.0, 0.0)
+    jacobian = np.column_stack([(after(eps, 0.0) - base) / eps, (after(0.0, eps) - base) / eps])
+    radius = float(np.max(np.abs(np.linalg.eigvals(jacobian))))
+
+    assert radius < 1.0, f"spectral radius {radius:.2f} at {speed} m/s"
+
+
+@pytest.mark.parametrize("speed", [1.5, 3.0, 5.0, 8.0])
+def test_a_yaw_disturbance_dies_out_without_ringing(vehicle_spec: VehicleSpec, speed: float):
+    """Left alone, a yaw disturbance decays without changing sign every step.
+
+    A flip at every step is the integrator, not the car: explicit Euler past
+    half its stability limit. At 50 ms steps the yaw rate rang for good at
+    3-6 m/s, a cycle only the tyre saturation kept from diverging.
+    """
+    state = _state(vx=speed, yaw_rate=0.05, gear=1)
+    rates = []
+    for _ in range(40):
+        throttle = float(np.clip(0.5 * (speed - state.vx), 0.0, 1.0))
+        state = step_dynamics(vehicle_spec, state, DT, throttle, 0.0, 0.0)
+        rates.append(state.yaw_rate)
+
+    flips = int(np.sum(np.sign(rates[1:]) != np.sign(rates[:-1])))
+    assert flips <= 2, f"the yaw rate changed sign {flips} times in 40 steps at {speed} m/s"
+    assert abs(rates[-1]) < 1e-3, f"yaw rate still {rates[-1]:.4f} rad/s after 2 s"
 
 
 @pytest.mark.parametrize("yaw_rate", [2.0, 5.0, 8.0])
@@ -268,6 +310,30 @@ def test_safety_clamps_never_engage(vehicle_spec: VehicleSpec):
                     vehicle_spec, state, DT, throttle, brake,
                     steer_fraction * vehicle_spec.max_steering_angle,
                 )
+
+    assert not any(CLAMP_EVENTS.values()), f"safety clamps engaged: {CLAMP_EVENTS}"
+
+
+def test_random_driving_never_trips_a_clamp(vehicle_spec: VehicleSpec):
+    """No sequence of admissible commands may take the physics out of its model.
+
+    Commands are redrawn every quarter second from the whole action space,
+    from starting states up to top speed, sideways velocity and spin included.
+    """
+    rng = np.random.default_rng(0)
+    reset_clamp_events()
+
+    for _ in range(30):
+        speed = float(rng.uniform(0.0, 80.0))
+        state = _state(
+            vx=speed, vy=float(rng.uniform(-2.0, 2.0)),
+            yaw_rate=float(rng.uniform(-1.0, 1.0)), gear=best_gear(vehicle_spec, speed),
+        )
+        for k in range(200):
+            if k % 5 == 0:
+                throttle, brake = (float(u) for u in rng.uniform(0.0, 1.0, size=2))
+                steer = float(rng.uniform(-1.0, 1.0)) * vehicle_spec.max_steering_angle
+            state = step_dynamics(vehicle_spec, state, DT, throttle, brake, steer)
 
     assert not any(CLAMP_EVENTS.values()), f"safety clamps engaged: {CLAMP_EVENTS}"
 
