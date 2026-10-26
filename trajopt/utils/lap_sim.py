@@ -1,0 +1,403 @@
+"""Quasi-static lap time: how fast the car can drive a line, by its limits alone.
+
+This is the reference a learned lap is measured against. The car is taken to
+sit at all times on one of three limits -- the cornering grip of the corner it
+is in, full throttle within what the driven tyres can transmit, or full
+braking within what both axles can -- and the lap is the fastest speed profile
+that respects all three: a cornering cap from the curvature, a forward pass
+under acceleration and a backward pass under braking. That is the classic
+point-mass lap simulation, here on the physics engine's own load model:
+downforce on its balance, pitch and roll transfer, load sensitivity, the
+gearbox, the limiter and the brake torque.
+
+What it leaves out makes it optimistic for the line it is given: no
+transients -- yaw, the chassis lag, the steering -- and a perfect driver. A
+line other than the fastest makes it pessimistic. On the minimum-curvature
+line it is a fair estimate of what the simulator allows, which is what
+`reference_lap` reports.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import sparse
+from scipy.sparse.linalg import spsolve
+
+from physics.physics_engine import (
+    VehicleSpec,
+    aero_forces,
+    full_throttle_force,
+    get_max_steering_angle,
+    steady_axle_grips,
+)
+from utils.track import Track
+
+# Fastest speed the cornering cap is searched up to (m/s), past any top speed.
+SPEED_CEILING_MPS = 120.0
+
+# Arc length over which the curvature is averaged (m). A spline sampled every
+# metre carries second-difference noise that would otherwise read as kinks.
+CURVATURE_SMOOTHING_M = 5.0
+
+
+@dataclass(frozen=True)
+class SpeedProfile:
+    """The fastest speed at each sample of a closed line.
+
+    Attributes:
+        points: The line, resampled `step` apart, shape (N, 2).
+        curvature: Signed curvature at each sample, left positive (1/m).
+        corner_speed: The cornering cap alone (m/s).
+        speed: The speed once acceleration and braking are accounted for (m/s).
+        step: Arc length between consecutive samples (m).
+    """
+
+    points: np.ndarray
+    curvature: np.ndarray
+    corner_speed: np.ndarray
+    speed: np.ndarray
+    step: float
+
+    @property
+    def distance(self) -> np.ndarray:
+        """Arc length of each sample from the first (m)."""
+        return np.arange(len(self.speed)) * self.step
+
+    @property
+    def lap_time(self) -> float:
+        """Time to cover the closed line at this profile (s)."""
+        following = np.roll(self.speed, -1)
+        return float(np.sum(2.0 * self.step / (self.speed + following)))
+
+
+@dataclass(frozen=True)
+class ReferenceLap:
+    """A circuit's quasi-static lap times, and the line the faster one is on."""
+
+    centerline_time: float
+    racing_line_time: float
+    racing_line: np.ndarray
+
+    @property
+    def time(self) -> float:
+        """The reference: the racing line's time (s)."""
+        return self.racing_line_time
+
+
+def resample_closed(line: np.ndarray, step: float) -> np.ndarray:
+    """Points evenly spaced along a closed polyline, its closing edge included.
+
+    Args:
+        line: The polyline's vertices, shape (N, 2), first not repeated last.
+        step: Wanted arc length between points (m); rounded so they fit the lap.
+
+    Returns:
+        The resampled points, shape (M, 2).
+    """
+    closed = np.vstack([line, line[:1]])
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))])
+    count = max(8, int(round(arc[-1] / step)))
+    where = np.linspace(0.0, arc[-1], count, endpoint=False)
+    resampled: np.ndarray = np.column_stack(
+        [np.interp(where, arc, closed[:, 0]), np.interp(where, arc, closed[:, 1])]
+    )
+    return resampled
+
+
+def closed_curvature(points: np.ndarray, step: float) -> np.ndarray:
+    """Signed curvature of an evenly spaced closed line, left positive (1/m).
+
+    Periodic central differences, so the start of the line is not a seam.
+
+    Args:
+        points: The samples, shape (N, 2).
+        step: Arc length between consecutive samples (m).
+
+    Returns:
+        Curvature at each sample, shape (N,).
+    """
+    following, preceding = np.roll(points, -1, axis=0), np.roll(points, 1, axis=0)
+    d1 = (following - preceding) / (2.0 * step)
+    d2 = (following - 2.0 * points + preceding) / step**2
+    numerator = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+    curvature: np.ndarray = numerator / np.maximum(np.sum(d1**2, axis=1) ** 1.5, 1e-12)
+    return curvature
+
+
+def _smooth_closed(values: np.ndarray, window: int) -> np.ndarray:
+    """Circular moving average over `window` samples."""
+    if window <= 1:
+        return values
+    kernel = np.ones(window) / window
+    padded = np.concatenate([values[-window:], values, values[:window]])
+    smoothed: np.ndarray = np.convolve(padded, kernel, mode="same")[window:-window]
+    return smoothed
+
+
+def _axle_lateral_forces(spec: VehicleSpec, ay: float) -> tuple[float, float]:
+    """The lateral force each axle carries in a steady turn at `ay` (N).
+
+    With no yaw acceleration the axles share it in inverse proportion to their
+    distance from the CG, that is in proportion to their static load.
+    """
+    total = spec.mass * ay
+    return total * spec.mass_split_front, total * (1.0 - spec.mass_split_front)
+
+
+def _remaining(grip: float, lateral: float) -> float:
+    """What a friction circle of radius `grip` leaves once `lateral` is used."""
+    return math.sqrt(max(grip * grip - lateral * lateral, 0.0))
+
+
+def cornering_speed(spec: VehicleSpec, curvature: float) -> float:
+    """Fastest steady speed on an arc of the given curvature (m/s).
+
+    Both axles must carry their share of the turn, the driven ones the drag
+    on top, and the kinematic steering angle must stay within the steering
+    limit at that speed -- the same limiter step_dynamics applies.
+
+    Args:
+        spec: Vehicle specification.
+        curvature: Curvature of the arc (1/m), either sign.
+
+    Returns:
+        The speed, at most SPEED_CEILING_MPS.
+
+    Raises:
+        ValueError: If the arc is tighter than the car can turn at any speed.
+    """
+    bend = abs(curvature)
+    steer_needed = math.atan(spec.wheelbase * bend)
+
+    def holds(speed: float) -> bool:
+        if steer_needed > get_max_steering_angle(spec, speed):
+            return False
+        ay = speed * speed * bend
+        lateral_front, lateral_rear = _axle_lateral_forces(spec, ay)
+        drag, _ = aero_forces(spec, speed)
+        grip_front, grip_rear = steady_axle_grips(spec, speed, 0.0, ay)
+        return (
+            math.hypot(lateral_front, drag * spec.drive_split_front) <= grip_front
+            and math.hypot(lateral_rear, drag * (1.0 - spec.drive_split_front)) <= grip_rear
+        )
+
+    if holds(SPEED_CEILING_MPS):
+        return SPEED_CEILING_MPS
+    if not holds(0.0):
+        raise ValueError(f"a {1.0 / bend:.1f} m radius is tighter than the car can turn")
+    low, high = 0.0, SPEED_CEILING_MPS
+    for _ in range(40):
+        middle = 0.5 * (low + high)
+        low, high = (middle, high) if holds(middle) else (low, middle)
+    return low
+
+
+def _cornering_caps(spec: VehicleSpec, curvature: np.ndarray) -> np.ndarray:
+    """cornering_speed for every sample, interpolated from a table in log curvature."""
+    bends = np.geomspace(1e-5, max(float(np.max(np.abs(curvature))), 2e-5), 160)
+    table = np.array([cornering_speed(spec, float(b)) for b in bends])
+    caps: np.ndarray = np.interp(
+        np.log(np.maximum(np.abs(curvature), bends[0])), np.log(bends), table
+    )
+    return caps
+
+
+def _accelerated(spec: VehicleSpec, speed: float, curvature: float, step: float) -> float:
+    """Speed `step` metres on, flat out from `speed` on an arc of `curvature`."""
+    ay = speed * speed * abs(curvature)
+    lateral_front, lateral_rear = _axle_lateral_forces(spec, ay)
+    drag, _ = aero_forces(spec, speed)
+    drive = full_throttle_force(spec, speed)
+    ax = 0.0
+    for _ in range(2):  # the pitch transfer follows the acceleration it allows
+        grip_front, grip_rear = steady_axle_grips(spec, speed, ax, ay)
+        traction = (
+            min(drive * spec.drive_split_front, _remaining(grip_front, lateral_front))
+            + min(drive * (1.0 - spec.drive_split_front), _remaining(grip_rear, lateral_rear))
+        )
+        ax = (traction - drag) / spec.mass
+    return math.sqrt(max(speed * speed + 2.0 * ax * step, 0.0))
+
+
+def _braked(spec: VehicleSpec, speed: float, curvature: float, step: float) -> float:
+    """Fastest speed `step` metres back from which full braking reaches `speed`."""
+    ay = speed * speed * abs(curvature)
+    lateral_front, lateral_rear = _axle_lateral_forces(spec, ay)
+    drag, _ = aero_forces(spec, speed)
+    brake = spec.brake_torque_max / spec.wheel_radius
+    decel = 0.0
+    for _ in range(2):  # the pitch transfer follows the deceleration it allows
+        grip_front, grip_rear = steady_axle_grips(spec, speed, -decel, ay)
+        braking = (
+            min(brake * spec.brake_split_front, _remaining(grip_front, lateral_front))
+            + min(brake * (1.0 - spec.brake_split_front), _remaining(grip_rear, lateral_rear))
+        )
+        decel = (braking + drag) / spec.mass
+    return math.sqrt(speed * speed + 2.0 * decel * step)
+
+
+def speed_profile(spec: VehicleSpec, line: np.ndarray, step: float = 1.0) -> SpeedProfile:
+    """The fastest speed profile around a closed line.
+
+    Args:
+        spec: Vehicle specification.
+        line: The line's vertices, shape (N, 2), closed implicitly.
+        step: Arc length between the samples the profile is computed on (m).
+
+    Returns:
+        The profile, its lap time included.
+    """
+    points = resample_closed(line, step)
+    edges = np.diff(np.vstack([points, points[:1]]), axis=0)
+    spacing = float(np.mean(np.linalg.norm(edges, axis=1)))
+    curvature = _smooth_closed(
+        closed_curvature(points, spacing), max(1, int(round(CURVATURE_SMOOTHING_M / spacing)))
+    )
+    caps = _cornering_caps(spec, curvature)
+    count = len(caps)
+
+    # Each pass runs twice round the lap, so it enters the start line at the
+    # speed the end of the lap leaves it with.
+    forward = caps.copy()
+    for k in range(2 * count):
+        i, j = k % count, (k + 1) % count
+        reachable = _accelerated(spec, float(forward[i]), float(curvature[i]), spacing)
+        forward[j] = min(caps[j], reachable)
+    backward = caps.copy()
+    for k in range(2 * count):
+        j, i = (-k) % count, (-k - 1) % count
+        reachable = _braked(spec, float(backward[j]), float(curvature[j]), spacing)
+        backward[i] = min(caps[i], reachable)
+
+    return SpeedProfile(
+        points=points,
+        curvature=curvature,
+        corner_speed=caps,
+        speed=np.minimum(forward, backward),
+        step=spacing,
+    )
+
+
+def _bounded_quadratic_minimum(
+    hessian: sparse.csr_matrix, linear: np.ndarray, bound: float, iterations: int = 300
+) -> np.ndarray:
+    """Minimise x'Hx / 2 - g'x over |x_i| <= bound, H positive definite and sparse.
+
+    Projected Newton (Bertsekas, 1982): a Newton step on the variables not held
+    at a bound by their gradient, projected back into the box, with a
+    backtracking line search. On the banded Hessians of a racing line it
+    converges in tens of sparse solves, where an iterative least-squares
+    solver took half a minute.
+    """
+    x: np.ndarray = np.clip(spsolve(hessian.tocsc(), linear), -bound, bound)
+
+    def cost(v: np.ndarray) -> float:
+        return float(0.5 * v @ (hessian @ v) - linear @ v)
+
+    current = cost(x)
+    for _ in range(iterations):
+        gradient = hessian @ x - linear
+        held = ((x <= -bound) & (gradient > 0.0)) | ((x >= bound) & (gradient < 0.0))
+        free = ~held
+        direction = np.zeros_like(x)
+        if free.any():
+            direction[free] = spsolve(hessian[free][:, free].tocsc(), -gradient[free])
+        step = 1.0
+        while True:
+            candidate = np.clip(x + step * direction, -bound, bound)
+            candidate_cost = cost(candidate)
+            if candidate_cost <= current + 1e-4 * gradient @ (candidate - x) or step < 1e-10:
+                break
+            step *= 0.5
+        improvement = current - candidate_cost
+        x, current = candidate, candidate_cost
+        if improvement <= 1e-12 * max(abs(current), 1.0):
+            break
+    return x
+
+
+def minimum_curvature_line(track: Track, margin: float, step: float = 5.0) -> np.ndarray:
+    """The line within the track that bends least.
+
+    Each sample of the centerline may move along its normal by up to half the
+    width less `margin`; the offsets minimise the summed squared second
+    differences of the line, which on evenly spaced samples is its summed
+    squared curvature. That is the minimum-curvature problem of the racing-line
+    literature, a box-constrained quadratic programme.
+
+    Args:
+        track: The circuit.
+        margin: Distance kept from each edge (m), at least the car's half width.
+        step: Spacing of the optimised samples (m).
+
+    Returns:
+        The line's vertices, shape (M, 2).
+
+    Raises:
+        ValueError: If the margin leaves no room on the track.
+    """
+    reach = track.width / 2.0 - margin
+    if reach <= 0.0:
+        raise ValueError(f"a {margin} m margin leaves no room on a {track.width} m track")
+
+    reference = resample_closed(track.interpolated_centerline, step)
+    count = len(reference)
+    tangents = np.roll(reference, -1, axis=0) - np.roll(reference, 1, axis=0)
+    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
+    normals = np.column_stack([-tangents[:, 1], tangents[:, 0]])
+
+    second_difference = sparse.diags(
+        [np.ones(count - 1), -2.0 * np.ones(count), np.ones(count - 1)], [-1, 0, 1], format="lil"
+    )
+    second_difference[0, count - 1] = 1.0
+    second_difference[count - 1, 0] = 1.0
+    second_difference = second_difference.tocsr()
+
+    design = sparse.vstack([
+        second_difference @ sparse.diags(normals[:, 0]),
+        second_difference @ sparse.diags(normals[:, 1]),
+    ]).tocsr()
+    target = -np.concatenate(
+        [second_difference @ reference[:, 0], second_difference @ reference[:, 1]]
+    )
+    offsets = _bounded_quadratic_minimum(
+        (design.T @ design).tocsr(), design.T @ target, reach
+    )
+
+    line: np.ndarray = reference + offsets[:, None] * normals
+    return line
+
+
+def reference_lap(spec: VehicleSpec, track: Track, step: float = 1.0) -> ReferenceLap:
+    """A circuit's quasi-static lap on its centerline and on its minimum-curvature line.
+
+    The racing line keeps a margin of the car's half width plus half a metre
+    from each edge, so all four wheels stay on with room for the dynamics.
+
+    Args:
+        spec: Vehicle specification.
+        track: The circuit.
+        step: Arc length between the samples of the speed profiles (m).
+
+    Returns:
+        Both lap times and the racing line.
+    """
+    racing_line = minimum_curvature_line(track, margin=spec.track_width / 2.0 + 0.5)
+    smooth_line = Track(
+        name=f"{track.name}_racing_line",
+        centerline=racing_line,
+        width=track.width,
+        interpolation_resolution=len(resample_closed(racing_line, step)),
+    ).interpolated_centerline
+    return ReferenceLap(
+        centerline_time=speed_profile(spec, track.interpolated_centerline, step).lap_time,
+        racing_line_time=speed_profile(spec, smooth_line, step).lap_time,
+        racing_line=racing_line,
+    )
+
+
+def gap_to_reference(lap_time: float, reference_time: float) -> float:
+    """How much slower than the reference a lap is, in percent."""
+    return 100.0 * (lap_time - reference_time) / reference_time
