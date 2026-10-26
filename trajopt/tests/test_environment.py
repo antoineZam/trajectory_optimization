@@ -619,3 +619,17 @@ def test_a_moving_car_never_stalls(env: RacingEnv):
             break
 
     assert env.lap_completed and not env.stalled
+
+
+def test_an_episode_reports_how_it_ended(env: RacingEnv):
+    """The final info names the outcome, the checkpoints reached and the lap time."""
+    controller = PurePursuitController(env.track, env.vehicle_spec)
+    env.reset(seed=0)
+    for _ in range(env.max_steps):
+        _, _, terminated, truncated, info = env.step(controller.act(env.state))
+        if terminated or truncated:
+            break
+
+    assert info["outcome"] == "lap_completed"
+    assert info["checkpoint_share"] == 1.0
+    assert info["lap_time"] == pytest.approx(env.step_count * env.cfg.dt)

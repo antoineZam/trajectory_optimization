@@ -945,6 +945,10 @@ class RacingEnv(gym.Env):
             info["lap_completed"] = self.lap_completed
             info["physics_clamps"] = dict(self.physics_events)
             info["physics_diverged"] = self.physics_diverged
+            info["outcome"] = self._episode_outcome()
+            info["checkpoint_share"] = len(self.checkpoints_hit) / self.num_checkpoints
+            if self.lap_completed:
+                info["lap_time"] = self.step_count * self.cfg.dt
 
         return self._get_obs(), reward, terminated, truncated, info
 
@@ -1259,23 +1263,24 @@ class RacingEnv(gym.Env):
 
         self.telemetry.log_frame(frame)
 
+    def _episode_outcome(self) -> str:
+        """Why the episode that just ended ended."""
+        if self.lap_completed:
+            return "lap_completed"
+        if self.physics_diverged:
+            return "physics_diverged"
+        if self.stalled:
+            return "stalled"
+        if self.step_count >= self.max_steps:
+            return "max_steps"
+        return "wheel_violation"
+
     def _end_episode_telemetry(self) -> None:
         """End episode telemetry recording."""
         if not self.telemetry:
             return
 
-        if self.lap_completed:
-            reason = "lap_completed"
-        elif self.physics_diverged:
-            reason = "physics_diverged"
-        elif self.stalled:
-            reason = "stalled"
-        elif self.step_count >= self.max_steps:
-            reason = "max_steps"
-        else:
-            reason = "wheel_violation"
-
-        self.telemetry.end_episode(self.lap_completed, reason, "standard")
+        self.telemetry.end_episode(self.lap_completed, self._episode_outcome(), "standard")
 
         if self.termination_stats["total_episodes"] % 100 == 0:
             self.telemetry.print_training_progress(self.termination_stats["total_episodes"])
