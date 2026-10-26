@@ -10,6 +10,7 @@ It also produces the reference lap time that learned policies are compared to.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from controllers.pure_pursuit import (
     PurePursuitController,
@@ -166,3 +167,24 @@ def test_reference_controller_recovers_from_random_starts(track, vehicle_spec):
             failures.append((seed, round(start_speed, 1)))
 
     assert not failures, f"{len(failures)}/{attempts} random starts failed: {failures}"
+
+
+def test_lap_time_converges_with_the_integration_step(track, vehicle_spec, monkeypatch):
+    """Halving the physics step must leave the reference lap time where it is.
+
+    The control period stays 50 ms; only the integrator's sub-step changes.
+    If the lap time still moved, the physics would depend on how finely it
+    is integrated rather than on the car.
+    """
+    import physics.physics_engine as engine
+
+    lap_times = {}
+    for substep in (0.01, 0.005):
+        monkeypatch.setattr(engine, "PHYSICS_DT", substep)
+        env = RacingEnv(track=track, veh_spec=vehicle_spec,
+                        cfg=RLConfig(randomize_reset=False), enable_telemetry=False)
+        result = drive(env, PurePursuitController(track, vehicle_spec), laps=1.0)
+        assert result["lap_completed"], f"no lap at a {substep * 1000:.0f} ms sub-step"
+        lap_times[substep] = result["lap_time_s"]
+
+    assert lap_times[0.01] == pytest.approx(lap_times[0.005], rel=0.005), lap_times
