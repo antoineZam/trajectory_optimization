@@ -44,7 +44,7 @@ def test_observation_matches_declared_space(env: RacingEnv):
     assert obs.shape == (RacingEnv.OBS_DIM,)
     assert env.observation_space.contains(obs), "reset observation is out of bounds"
 
-    controller = PurePursuitController(env.track, env.spec)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
     for _ in range(200):
         obs, _, terminated, truncated, _ = env.step(controller.act(env.state))
         assert np.all(np.isfinite(obs)), "observation contains NaN/Inf"
@@ -220,7 +220,7 @@ def test_a_full_lap_awards_all_checkpoints_and_completes(env: RacingEnv):
     The reference controller demonstrably drives three clean laps, yet the
     environment reports checkpoints {1, 2, 3} and lap_completed False.
     """
-    controller = PurePursuitController(env.track, env.spec)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
     env.reset()
 
     previous = env.track.get_track_progress(np.array([env.state.x, env.state.y]))

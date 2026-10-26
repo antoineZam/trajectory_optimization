@@ -196,7 +196,9 @@ class RacingEnv(gym.Env):
         if not self.tracks:
             raise ValueError("RacingEnv needs at least one track")
         self.track = self.tracks[0]
-        self.spec = veh_spec
+        # Not `self.spec`: gym.Env reserves that for its registration EnvSpec,
+        # and wrappers read it as one.
+        self.vehicle_spec = veh_spec
         self.cfg = cfg or RLConfig()
         # Resolved per-track quantities: the config may leave either of them
         # to the track length, so read these and not their `cfg` counterparts,
@@ -623,11 +625,11 @@ class RacingEnv(gym.Env):
         prev_brake = self.prev_brake
         prev_steer = self.prev_steer
 
-        actual_steering_angle = prev_steer * self.spec.max_steering_angle
-        max_steer_allowed = get_max_steering_angle(self.spec, speed)
+        actual_steering_angle = prev_steer * self.vehicle_spec.max_steering_angle
+        max_steer_allowed = get_max_steering_angle(self.vehicle_spec, speed)
         applied_steer = np.clip(actual_steering_angle, -max_steer_allowed, max_steer_allowed)
 
-        steering_angle_normalized = applied_steer / self.spec.max_steering_angle
+        steering_angle_normalized = applied_steer / self.vehicle_spec.max_steering_angle
         # =====================================================================
         # Assemble Observation
         # =====================================================================
@@ -799,11 +801,11 @@ class RacingEnv(gym.Env):
         steer_command = float(np.clip(action[2], -1.0, 1.0))
 
         # Convert steering command to angle
-        steer_angle = steer_command * self.spec.max_steering_angle
+        steer_angle = steer_command * self.vehicle_spec.max_steering_angle
 
         # Update physics
         self.state = step_dynamics(
-            self.spec, self.state, self.cfg.dt, throttle, brake, steer_angle
+            self.vehicle_spec, self.state, self.cfg.dt, throttle, brake, steer_angle
         )
         self.step_count += 1
 
@@ -1089,7 +1091,7 @@ class RacingEnv(gym.Env):
 
     def _count_wheels_inside_track(self) -> int:
         """Count how many wheels are inside the track boundaries."""
-        wheel_positions = get_wheel_positions(self.spec, self.state)
+        wheel_positions = get_wheel_positions(self.vehicle_spec, self.state)
         wheels_inside = 0
 
         for wheel_pos in wheel_positions:
@@ -1121,7 +1123,7 @@ class RacingEnv(gym.Env):
             wheels_inside = self._count_wheels_inside_track()
 
         speed = np.hypot(self.state.vx, self.state.vy)
-        max_steer_allowed = get_max_steering_angle(self.spec, speed)
+        max_steer_allowed = get_max_steering_angle(self.vehicle_spec, speed)
 
         frame = TelemetryFrame(
             timestamp=time.time(),

@@ -38,7 +38,7 @@ def test_speed_profile_respects_cornering_and_braking_limits(track, vehicle_spec
 
 def test_reference_controller_completes_a_lap(env: RacingEnv):
     """A full lap on the real 12 m track, without leaving it."""
-    controller = PurePursuitController(env.track, env.spec)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
     result = drive(env, controller, laps=1.0)
 
     assert result["laps_completed"] >= 1.0, (
@@ -61,7 +61,7 @@ def test_reference_lap_time_is_physically_plausible(env: RacingEnv):
     The bounds are deliberately loose: they catch a simulator that has become
     absurdly fast or slow, not small controller regressions.
     """
-    controller = PurePursuitController(env.track, env.spec)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
     result = drive(env, controller, laps=1.0)
 
     lap_time = result["lap_time_s"] / result["laps_completed"]
@@ -84,7 +84,7 @@ def test_reference_lap_return_matches_the_documented_budget(env: RacingEnv):
     Bounds are loose on purpose: they catch an order-of-magnitude slip, not
     a small retune.
     """
-    controller = PurePursuitController(env.track, env.spec)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
     env.reset()
 
     total = 0.0
@@ -122,7 +122,7 @@ def test_repeated_lap_episodes_stay_stable(env: RacingEnv):
     track polygon used to get wrong -- flagging a centred car as off-track on
     every crossing.
     """
-    controller = PurePursuitController(env.track, env.spec)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
 
     lap_times = []
     for lap in range(3):

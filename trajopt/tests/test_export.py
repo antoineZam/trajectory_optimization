@@ -41,7 +41,7 @@ def test_episode_results_survive_the_auto_reset():
     """
     vec_env = _vec_env()
     racing_env = vec_env.envs[0].unwrapped
-    controller = PurePursuitController(racing_env.track, racing_env.spec)
+    controller = PurePursuitController(racing_env.track, racing_env.vehicle_spec)
 
     vec_env.reset()
     terminal_info = None
@@ -74,7 +74,7 @@ def test_recorded_trajectory_excludes_the_reset_state():
     """
     vec_env = _vec_env()
     racing_env = vec_env.envs[0].unwrapped
-    controller = PurePursuitController(racing_env.track, racing_env.spec)
+    controller = PurePursuitController(racing_env.track, racing_env.vehicle_spec)
 
     reset_position = np.array(racing_env.track.centerline[0])
 
