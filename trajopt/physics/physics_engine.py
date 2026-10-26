@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+from bisect import bisect_right
 from dataclasses import dataclass
 
 import numpy as np
@@ -149,9 +151,18 @@ class VehicleState:
     ay: float = 0.0 # lateral acceleration over the last step (m/s^2)
 
 
-def interp_torque(torque_curve: np.ndarray, rpm: float) -> float:
-    rpm = np.clip(rpm, torque_curve[0,0], torque_curve[-1,0])
-    return float(np.interp(rpm, torque_curve[:,0], torque_curve[:,1]))
+def _interp(x: float, xs: list[float], ys: list[float]) -> float:
+    """np.interp for one scalar, held flat past either end.
+
+    The physics runs on Python floats: on scalars every numpy call costs a
+    few microseconds of dispatch, which was most of the time of a step.
+    """
+    if x <= xs[0]:
+        return ys[0]
+    if x >= xs[-1]:
+        return ys[-1]
+    i = bisect_right(xs, x)
+    return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1])
 
 
 def aero_forces(spec: VehicleSpec, v: float, rho_air: float = 1.225) -> tuple[float, float]:
@@ -238,7 +249,7 @@ def _apply_friction_circle(
         (Fx, Fy) scaled so that sqrt(Fx^2 + Fy^2) <= grip_budget, preserving
         the direction of the demand.
     """
-    magnitude = float(np.hypot(Fx, Fy))
+    magnitude = math.hypot(Fx, Fy)
     if magnitude <= grip_budget or magnitude < 1e-9:
         return Fx, Fy
     scale = grip_budget / magnitude
@@ -283,12 +294,20 @@ def best_gear(spec: VehicleSpec, speed: float) -> int:
     Returns:
         Gear number (1-based)
     """
-    ratios = spec.gear_ratios * spec.final_drive
-    rpm = speed / spec.wheel_radius * ratios * 9.5493  # rad/s -> RPM
-    wheel_torque = np.interp(rpm, spec.torque_curve[:, 0], spec.torque_curve[:, 1]) * ratios
-    wheel_torque[rpm >= spec.rpm_limiter] = 0.0
+    curve_rpm = spec.torque_curve[:, 0].tolist()
+    curve_torque = spec.torque_curve[:, 1].tolist()
+    best, best_torque = len(spec.gear_ratios), -1.0
     # Scanned from the top gear down, so a tie goes to the longer ratio.
-    return len(ratios) - int(np.argmax(wheel_torque[::-1]))
+    for gear in range(len(spec.gear_ratios), 0, -1):
+        ratio = float(spec.gear_ratios[gear - 1]) * spec.final_drive
+        rpm = speed / spec.wheel_radius * ratio * 9.5493  # rad/s -> RPM
+        torque = (
+            0.0 if rpm >= spec.rpm_limiter
+            else _interp(rpm, curve_rpm, curve_torque) * ratio
+        )
+        if torque > best_torque:
+            best, best_torque = gear, torque
+    return best
 
 
 def get_gear_speed_limits(spec: VehicleSpec) -> np.ndarray:
@@ -336,7 +355,7 @@ def get_max_steering_angle(spec: VehicleSpec, speed: float) -> float:
 
     # Turn-radius limit, bicycle model: tan(delta) = wheelbase / radius.
     # The usable radius grows with speed, so the angle shrinks.
-    radius_limit = np.arctan(
+    radius_limit = math.atan(
         spec.wheelbase / (spec.min_turn_radius * (1.0 + STEERING_RADIUS_GAIN * speed))
     )
 
@@ -345,16 +364,17 @@ def get_max_steering_angle(spec: VehicleSpec, speed: float) -> float:
 
 def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
                 throttle: float, brake: float, steer: float) -> VehicleState:
-    # Clamp inputs
-    throttle = float(np.clip(throttle, 0.0, 1.0))
-    brake = float(np.clip(brake, 0.0, 1.0))
+    # Clamp inputs. Everything below runs on Python floats and the math
+    # module: on scalars, numpy's per-call dispatch was most of a step's cost.
+    throttle = min(max(float(throttle), 0.0), 1.0)
+    brake = min(max(float(brake), 0.0), 1.0)
 
     # Calculate current speed for steering limitations
-    v = np.hypot(s.vx, s.vy)
+    v = math.hypot(s.vx, s.vy)
 
     # Apply realistic speed-dependent steering limitations
     max_steer_angle = get_max_steering_angle(spec, v)
-    steer = float(np.clip(steer, -max_steer_angle, max_steer_angle))
+    steer = min(max(float(steer), -max_steer_angle), max_steer_angle)
 
     # Physics debug disabled - using telemetry system for comprehensive monitoring
     # (Debug code removed to reduce console noise)
@@ -375,7 +395,8 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     # pitches m * a * h / L onto the front axle and drive onto the rear. It
     # follows the acceleration of the previous step, as the chassis takes time
     # to pitch.
-    load_transfer = spec.mass * s.ax * spec.cg[2] / spec.wheelbase
+    cg_height = float(spec.cg[2])
+    load_transfer = spec.mass * s.ax * cg_height / spec.wheelbase
     static_front = spec.mass * 9.81 * spec.mass_split_front
     static_rear = spec.mass * 9.81 - static_front
     Fz_front = static_front + downforce * aero_front_share - load_transfer
@@ -387,7 +408,7 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     # common track. Like the pitch, it follows the acceleration of the
     # previous step, as the body takes time to roll.
     roll_front_share = spec.k_spring_front / (spec.k_spring_front + spec.k_spring_rear)
-    lateral_transfer = spec.mass * s.ay * spec.cg[2] / spec.track_width
+    lateral_transfer = spec.mass * s.ay * cg_height / spec.track_width
 
     # Capacité de friction. Each axle's tyres are sized for its static load --
     # a GT3 runs wider rears -- so load sensitivity is measured from there.
@@ -401,16 +422,18 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     )
 
     # Propulsion : estimate wheel speed from gear
-    gear = int(np.clip(s.gear, 1, len(spec.gear_ratios)))
-    ratio = spec.gear_ratios[gear-1] * spec.final_drive
+    gear = min(max(int(s.gear), 1), len(spec.gear_ratios))
+    ratio = float(spec.gear_ratios[gear-1]) * spec.final_drive
     wheel_omega = (s.vx / spec.wheel_radius) if v>0.1 else 0.0
     est_rpm = wheel_omega * ratio * 9.5493 # rad/s -> RPM
-    rpm = np.clip(est_rpm, 800.0, spec.rpm_limiter)
+    rpm = min(max(est_rpm, 800.0), spec.rpm_limiter)
     # The limiter cuts the engine, not the road speed: it used to rescale the
     # velocity to 105% of the gear's limit (and 88 m/s overall), which
     # destroyed kinetic energy while the engine kept its full torque.
     on_limiter = est_rpm >= spec.rpm_limiter
-    eng_torque = 0.0 if on_limiter else interp_torque(spec.torque_curve, rpm) * throttle
+    eng_torque = 0.0 if on_limiter else _interp(
+        rpm, spec.torque_curve[:, 0].tolist(), spec.torque_curve[:, 1].tolist()
+    ) * throttle
     wheel_torque = eng_torque * ratio * spec.driveline_eff
     Fx_driven = wheel_torque / spec.wheel_radius
 
@@ -428,11 +451,11 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     Fx_brake_capacity = min(Fx_brake_capacity, abs(s.vx) * spec.mass / dt)
 
     if abs(s.vx) > BRAKE_DEADBAND_MPS:
-        Fx_brake = -np.sign(s.vx) * Fx_brake_capacity
+        Fx_brake = -math.copysign(Fx_brake_capacity, s.vx)
     else:
         # At a standstill the brake can hold the car against the driveline,
         # but not accelerate it in either direction.
-        Fx_brake = -np.clip(Fx_driven, -Fx_brake_capacity, Fx_brake_capacity)
+        Fx_brake = -min(max(Fx_driven, -Fx_brake_capacity), Fx_brake_capacity)
 
 
     # CG-to-axle distances from wheelbase and mass split
@@ -455,17 +478,17 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     # travel, so steering enters with the sign of vx. With a fixed sign the
     # front tyre pushed along its own slide and fed energy into the car.
     vx_safe = max(abs(s.vx), 1.0)
-    travel = np.copysign(1.0, s.vx)  # +1 forwards, -1 backwards
-    alpha_f = np.arctan2(s.vy + lf * s.yaw_rate, vx_safe) - travel * steer
-    alpha_r = np.arctan2(s.vy - lr * s.yaw_rate, vx_safe)
+    travel = math.copysign(1.0, s.vx)  # +1 forwards, -1 backwards
+    alpha_f = math.atan2(s.vy + lf * s.yaw_rate, vx_safe) - travel * steer
+    alpha_r = math.atan2(s.vy - lr * s.yaw_rate, vx_safe)
 
     # Linear cornering stiffness with saturation at Fy_max.
     # Peak grip reached at ~7 deg slip angle (typical racing tire).
     ALPHA_PEAK = 0.12  # rad
     Ca_f = Fy_max_front / ALPHA_PEAK
     Ca_r = Fy_max_rear / ALPHA_PEAK
-    Fy_front = np.clip(-Ca_f * alpha_f, -Fy_max_front, Fy_max_front)
-    Fy_rear = np.clip(-Ca_r * alpha_r, -Fy_max_rear, Fy_max_rear)
+    Fy_front = min(max(-Ca_f * alpha_f, -Fy_max_front), Fy_max_front)
+    Fy_rear = min(max(-Ca_r * alpha_r, -Fy_max_rear), Fy_max_rear)
 
     # --- Friction circle -----------------------------------------------------
     # A tire has ONE grip budget shared between longitudinal and lateral force:
@@ -499,12 +522,14 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     Fx_front, Fy_front = _apply_friction_circle(Fx_front, Fy_front, Fy_max_front)
     Fx_rear, Fy_rear = _apply_friction_circle(Fx_rear, Fy_rear, Fy_max_rear)
 
-    Fx_long = Fx_front + Fx_rear - np.sign(s.vx) * drag
+    direction = (s.vx > 0.0) - (s.vx < 0.0)  # sign of vx, 0 at rest
+    Fx_long = Fx_front + Fx_rear - direction * drag
 
     # Equations of motion (planar bicycle model)
-    ax = (Fx_long - Fy_front * np.sin(steer)) / spec.mass
-    ay = (Fy_front * np.cos(steer) + Fy_rear) / spec.mass
-    yaw_acc = (lf * Fy_front * np.cos(steer) - lr * Fy_rear) / max(spec.moi[2], 1e-3)
+    sin_steer, cos_steer = math.sin(steer), math.cos(steer)
+    ax = (Fx_long - Fy_front * sin_steer) / spec.mass
+    ay = (Fy_front * cos_steer + Fy_rear) / spec.mass
+    yaw_acc = (lf * Fy_front * cos_steer - lr * Fy_rear) / max(float(spec.moi[2]), 1e-3)
 
     # Semi-implicit Euler: update velocities first, then positions with new velocities.
     # The body frame turns over the step, and the velocity is rotated into it
@@ -514,10 +539,12 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     yaw_rate = s.yaw_rate + dt * yaw_acc
     turn = dt * yaw_rate
     vx, vy = s.vx + dt * ax, s.vy + dt * ay
-    vx, vy = vx * np.cos(turn) + vy * np.sin(turn), vy * np.cos(turn) - vx * np.sin(turn)
+    cos_turn, sin_turn = math.cos(turn), math.sin(turn)
+    vx, vy = vx * cos_turn + vy * sin_turn, vy * cos_turn - vx * sin_turn
     yaw = s.yaw + turn
-    x = s.x + dt * (vx * np.cos(yaw) - vy * np.sin(yaw))
-    y = s.y + dt * (vx * np.sin(yaw) + vy * np.cos(yaw))
+    cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+    x = s.x + dt * (vx * cos_yaw - vy * sin_yaw)
+    y = s.y + dt * (vx * sin_yaw + vy * cos_yaw)
 
     # Auto gearbox. It used to shift down only below 2000 rpm, so the car left
     # a slow corner in a gear far too long: braking from 80 to 19 m/s ended in
@@ -538,16 +565,15 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     if abs(x) > MAX_POSITION_M or abs(y) > MAX_POSITION_M:
         CLAMP_EVENTS["position"] += 1
 
-    x = np.clip(x, -MAX_POSITION_M, MAX_POSITION_M)
-    y = np.clip(y, -MAX_POSITION_M, MAX_POSITION_M)
-    vy = np.clip(vy, -MAX_LATERAL_VELOCITY_MPS, MAX_LATERAL_VELOCITY_MPS)
-    yaw_rate = np.clip(yaw_rate, -MAX_YAW_RATE_RADS, MAX_YAW_RATE_RADS)
-    yaw = np.arctan2(np.sin(yaw), np.cos(yaw))
-    rpm = np.clip(rpm, 500.0, spec.rpm_limiter * 1.1)
+    x = min(max(x, -MAX_POSITION_M), MAX_POSITION_M)
+    y = min(max(y, -MAX_POSITION_M), MAX_POSITION_M)
+    vy = min(max(vy, -MAX_LATERAL_VELOCITY_MPS), MAX_LATERAL_VELOCITY_MPS)
+    yaw_rate = min(max(yaw_rate, -MAX_YAW_RATE_RADS), MAX_YAW_RATE_RADS)
+    yaw = math.atan2(math.sin(yaw), math.cos(yaw))
+    rpm = min(max(rpm, 500.0), spec.rpm_limiter * 1.1)
 
     # NaN/inf guard: return previous state unchanged instead of teleporting
-    if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(vx) and np.isfinite(vy) and
-            np.isfinite(yaw) and np.isfinite(yaw_rate) and np.isfinite(rpm)):
+    if not all(map(math.isfinite, (x, y, vx, vy, yaw, yaw_rate, rpm))):
         CLAMP_EVENTS["non_finite"] += 1
         return s
 
