@@ -9,7 +9,7 @@ learning_rate: 0.0001   # Lower learning rate for stability
 n_steps: 4096           # More steps for better gradient estimates
 batch_size: 512         # Larger batch for stable updates
 n_epochs: 15            # More epochs to extract value from samples
-gamma: 0.995            # Slightly higher discount for long-horizon planning
+gamma: 0.999            # 50 s horizon, see default.yaml
 gae_lambda: 0.98        # Higher lambda for longer credit assignment
 clip_range: 0.15        # Tighter clipping for stability
 ent_coef: 0.0          # SB3's default for continuous control. At 0.01 the

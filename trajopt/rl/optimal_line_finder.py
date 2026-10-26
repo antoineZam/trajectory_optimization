@@ -73,7 +73,7 @@ class TrainingConfig:
     n_steps: int = 2048
     batch_size: int = 256
     n_epochs: int = 10
-    gamma: float = 0.995  # 10 s horizon at dt=0.05; a lap is ~27 s
+    gamma: float = 0.999  # 50 s horizon at dt=0.05; a library lap is 1-2 min
     gae_lambda: float = 0.95
     clip_range: float = 0.2
     ent_coef: float = 0.0  # 0.01 pinned the action std at 1.0; see conf/training

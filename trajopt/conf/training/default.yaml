@@ -9,9 +9,9 @@ learning_rate: 0.0003
 n_steps: 2048        # Steps per environment before update
 batch_size: 256      # Minibatch size for updates
 n_epochs: 10         # Epochs per update
-gamma: 0.995         # 1/(1-g) = 200 steps = 10 s horizon; a lap is ~540 steps.
-                     # At 0.99 the horizon was 5 s and 0.99^540 = 0.0044, so the
-                     # lap bonus was worth less than one step of progress reward.
+gamma: 0.999         # 1/(1-g) = 1000 steps = 50 s horizon. At 0.995 it was
+                     # 10 s, and on the library's 4-7 km circuits a lap is 1-2
+                     # min: the lap bonus was out of sight for most of it.
 gae_lambda: 0.95     # GAE lambda for advantage estimation
 clip_range: 0.2      # PPO clipping parameter
 ent_coef: 0.0          # SB3's default for continuous control. At 0.01 the
