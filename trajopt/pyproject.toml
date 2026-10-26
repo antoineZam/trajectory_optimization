@@ -16,11 +16,8 @@ pandas = "^2.2"
 scipy = "^1.14"
 matplotlib = "^3.9"
 
-# Computer vision & geometry
-opencv-python = "^4.10"
+# Geometry
 shapely = "^2.0"
-pyproj = "^3.6"
-trimesh = "^4.4"
 
 # Configuration
 pyyaml = "^6.0"
@@ -31,20 +28,11 @@ stable-baselines3 = "^2.3"
 
 # Deep Learning (PyTorch) - 2.6+ required for Python 3.13 on Windows
 torch = "^2.6"
-torchvision = "^0.21"
 
-# Utilities
-tqdm = "^4.66"
-
-# Visualization (optional - requires Python <3.13 due to VTK)
-pyvista = {version = "^0.44", optional = true, python = "<3.13"}
 hydra-core = "^1.3.2"
 omegaconf = "^2.3.0"
 pydantic = "^2.12.5"
 tensorboard = "^2.18"
-
-[tool.poetry.extras]
-visualization = ["pyvista"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.3"
