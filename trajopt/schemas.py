@@ -80,10 +80,18 @@ class ChassisSchema(BaseModel):
 
     masse_totale: Annotated[float, Field(gt=0, description="Total vehicle mass in kg")]
     centre_de_gravite: tuple[float, float, float] = Field(
-        ..., description="Center of gravity (x, y, z) in meters"
+        ...,
+        description=(
+            "Center of gravity (x, y, z) in meters. Only the height z is used: "
+            "the CG's place along the car follows repartition_masses"
+        ),
     )
     moment_inertie: tuple[float, float, float] = Field(
-        ..., description="Moments of inertia (Ix, Iy, Iz) in kg·m²"
+        ...,
+        description=(
+            "Moments of inertia (Ix, Iy, Iz) in kg·m². Only the yaw inertia Iz is "
+            "used: the body rolls and pitches with a fixed response time instead"
+        ),
     )
     coefficient_trainee: Annotated[float, Field(ge=0, description="Drag coefficient (Cx)")]
     coefficient_portance: LiftCoefficients
