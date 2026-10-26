@@ -56,6 +56,10 @@ python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+# Imports are top-level (`from utils.track import ...`) with no root package, so
+# each file must map to one module name from its path; without this mypy also
+# sees physics/physics_engine.py as `physics_engine` and stops there.
+explicit_package_bases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
