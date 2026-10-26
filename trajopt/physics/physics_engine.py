@@ -762,7 +762,7 @@ def get_wheel_positions(spec: VehicleSpec, state: VehicleState) -> np.ndarray:
     half_track = spec.track_width / 2.0
 
     # Calculate wheel positions in vehicle frame, then transform to global frame
-    cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+    cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
 
     # Front left wheel
     fl_x = cx + cos_yaw * lf - sin_yaw * half_track
