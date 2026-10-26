@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import hydra
 import matplotlib.pyplot as plt
@@ -114,6 +115,21 @@ def resolve_training_tracks(cfg: DictConfig) -> list[str]:
     return paths
 
 
+def config_dict(node: DictConfig) -> dict[str, Any]:
+    """A config group as a plain, resolved dict.
+
+    Args:
+        node: A mapping node of the Hydra config.
+
+    Returns:
+        The same mapping with interpolations resolved.
+    """
+    container = OmegaConf.to_container(node, resolve=True)
+    if not isinstance(container, dict):
+        raise TypeError(f"expected a mapping config group, got {type(container).__name__}")
+    return {str(key): value for key, value in container.items()}
+
+
 def mode_optimize(cfg: DictConfig) -> None:
     """Run trajectory optimization using RL."""
     from rl.optimal_line_finder import train_and_export
@@ -122,9 +138,9 @@ def mode_optimize(cfg: DictConfig) -> None:
     output_path = cfg.paths.optimal_trajectory
 
     # Convert configs to dict for compatibility
-    vehicle_spec = OmegaConf.to_container(cfg.vehicle, resolve=True)
-    training_cfg = OmegaConf.to_container(cfg.training, resolve=True)
-    env_cfg = OmegaConf.to_container(cfg.env, resolve=True)
+    vehicle_spec = config_dict(cfg.vehicle)
+    training_cfg = config_dict(cfg.training)
+    env_cfg = config_dict(cfg.env)
 
     # Train one policy over the whole set, then export a lap on each track
     trajectories = train_and_export(
