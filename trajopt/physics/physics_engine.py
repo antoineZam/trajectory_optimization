@@ -115,6 +115,12 @@ MAX_LATERAL_VELOCITY_MPS = 50.0
 MAX_YAW_RATE_RADS = 20.0
 MAX_POSITION_M = 1e6
 
+# How long the body takes to pitch and roll onto a new acceleration, est. A
+# GT3's sprung mass rides at ~3 Hz with ~0.7 damping, a response of 50-70 ms.
+# The load transfer used to trail the acceleration by exactly one step, which
+# made the chassis stiffer the shorter the step.
+CHASSIS_RESPONSE_S = 0.05
+
 # Count of how often each safety clamp engaged. Non-zero values invalidate a
 # run's physics, so check it after training rather than trusting the clamps to
 # quietly paper over a divergence.
@@ -147,8 +153,10 @@ class VehicleState:
     yaw_rate: float
     gear: int
     rpm: float
-    ax: float = 0.0 # longitudinal acceleration over the last step (m/s^2)
-    ay: float = 0.0 # lateral acceleration over the last step (m/s^2)
+    # Accelerations the body has pitched and rolled to, which set the load
+    # transfer: the actual ones, lagged by CHASSIS_RESPONSE_S (m/s^2).
+    ax: float = 0.0 # longitudinal
+    ay: float = 0.0 # lateral
 
 
 def _interp(x: float, xs: list[float], ys: list[float]) -> float:
@@ -393,8 +401,8 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     )
     # Longitudinal load transfer: the CG sits above the ground, so braking
     # pitches m * a * h / L onto the front axle and drive onto the rear. It
-    # follows the acceleration of the previous step, as the chassis takes time
-    # to pitch.
+    # follows the acceleration the body has pitched to, which lags the actual
+    # one by CHASSIS_RESPONSE_S.
     cg_height = float(spec.cg[2])
     load_transfer = spec.mass * s.ax * cg_height / spec.wheelbase
     static_front = spec.mass * 9.81 * spec.mass_split_front
@@ -405,8 +413,8 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     # Lateral load transfer: cornering rolls m * ay * h / t onto the outside
     # tyres. With the roll axis on the ground it all goes through the springs,
     # so each axle takes its share of the roll stiffness, k * t^2 / 2 on a
-    # common track. Like the pitch, it follows the acceleration of the
-    # previous step, as the body takes time to roll.
+    # common track. Like the pitch, it follows the acceleration the body has
+    # rolled to.
     roll_front_share = spec.k_spring_front / (spec.k_spring_front + spec.k_spring_rear)
     lateral_transfer = spec.mass * s.ay * cg_height / spec.track_width
 
@@ -577,7 +585,13 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
         CLAMP_EVENTS["non_finite"] += 1
         return s
 
-    return VehicleState(x, y, yaw, vx, vy, yaw_rate, new_gear, rpm, ax, ay)
+    # The body settles exponentially onto the step's acceleration, which keeps
+    # the lag the same whatever the step length.
+    settle = 1.0 - math.exp(-dt / CHASSIS_RESPONSE_S)
+    body_ax = s.ax + (ax - s.ax) * settle
+    body_ay = s.ay + (ay - s.ay) * settle
+
+    return VehicleState(x, y, yaw, vx, vy, yaw_rate, new_gear, rpm, body_ax, body_ay)
 
 
 def get_gear_speed_info(spec: VehicleSpec) -> dict:
