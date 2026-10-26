@@ -190,3 +190,27 @@ def test_a_layout_that_does_not_close_is_reported_not_silently_bent():
     )
     with pytest.raises(ValueError):
         build_centerline(broken)
+
+
+@pytest.mark.parametrize("name", LAYOUT_NAMES)
+def test_centerline_distance_agrees_with_the_polygon(name: str, built_tracks: dict[str, Track]):
+    """The wheel check's distance test must read every circuit as its polygon does.
+
+    The tightest corners are where the two can part: the polygon's chords cut
+    inside the true band by their sagitta, which at this coarse arc step and a
+    10 m hairpin approaches 10 cm, so points that close to the edge are skipped.
+    """
+    track = built_tracks[name]
+    rng = np.random.default_rng(0)
+    centerline = track.interpolated_centerline
+    half_width = track.width / 2.0
+
+    for _ in range(100):
+        near = int(rng.integers(len(centerline)))
+        point = centerline[near] + rng.uniform(-1.5, 1.5, size=2) * half_width
+        distance = track.centerline_distances(point[None, :], near, 2.0 * track.width)[0]
+        if abs(distance - half_width) < 0.1:
+            continue
+        assert (distance <= half_width) == track.is_point_inside_track(point), (
+            f"{name}: {point} is {distance:.3f} m from the centerline"
+        )

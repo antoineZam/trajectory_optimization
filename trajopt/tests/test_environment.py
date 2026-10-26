@@ -463,7 +463,7 @@ def test_randomized_resets_keep_the_index_search_exact(track, vehicle_spec):
 def test_wheels_are_counted_once_per_step(track, vehicle_spec, monkeypatch):
     """Termination and telemetry must share one wheel count.
 
-    Counting wheels is four Shapely point-in-polygon tests, ~16% of the step
+    Counting wheels was four Shapely point-in-polygon tests, ~16% of the step
     budget. Termination did it, then telemetry did it again -- eight tests per
     step on the telemetry-enabled worker, for one unchanged vehicle pose.
     """

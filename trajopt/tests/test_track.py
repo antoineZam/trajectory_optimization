@@ -103,3 +103,28 @@ def test_inside_test_agrees_with_lateral_offset(track: Track):
                 assert track.is_point_inside_track(point) is expected_inside, (
                     f"index {idx}, offset {sign * fraction:.1f} x half_width"
                 )
+
+
+def test_centerline_distance_agrees_with_the_track_polygon(track: Track):
+    """Within half the width of the centerline is on track, as the polygon says.
+
+    The wheel check runs on this distance instead of on four polygon tests.
+    Points within 3 cm of the edge are left out: the polygon's chords cut the
+    true band by up to their sagitta there.
+    """
+    rng = np.random.default_rng(0)
+    centerline = track.interpolated_centerline
+    half_width = track.width / 2.0
+
+    checked = 0
+    for _ in range(300):
+        near = int(rng.integers(len(centerline)))
+        point = centerline[near] + rng.uniform(-1.5, 1.5, size=2) * half_width
+        distance = track.centerline_distances(point[None, :], near, 2.0 * track.width)[0]
+        if abs(distance - half_width) < 0.03:
+            continue
+        checked += 1
+        assert (distance <= half_width) == track.is_point_inside_track(point), (
+            f"{point} is {distance:.3f} m from the centerline, half width {half_width} m"
+        )
+    assert checked > 250

@@ -169,6 +169,11 @@ class RacingEnv(gym.Env):
     # either way that the global fallback is rare.
     SEARCH_WINDOW = 64
 
+    # Arc length searched either side of the car for each wheel's distance to
+    # the centerline. A wheel sits within 1.7 m of the CG, and the inside of a
+    # 10 m hairpin stretches that to ~3 m of centerline.
+    WHEEL_SEARCH_M = 5.0
+
     def __init__(
         self,
         track: Track | Sequence[Track],
@@ -830,9 +835,8 @@ class RacingEnv(gym.Env):
         # Compute reward
         reward = self._compute_reward(track_state, checkpoint_hit, progress_delta)
 
-        # Check termination conditions. The wheel count is four
-        # point-in-polygon tests, so it is done once here and shared with
-        # telemetry rather than computed by each.
+        # Check termination conditions. The wheel count is done once here and
+        # shared with telemetry rather than computed by each.
         wheels_inside = self._count_wheels_inside_track()
         terminated, truncated = self._check_termination(track_state, wheels_inside)
 
@@ -1051,8 +1055,8 @@ class RacingEnv(gym.Env):
         Args:
             track_state: Track state for the current position.
             wheels_inside: Wheels inside the track, if already counted this
-                step. Counting them is four point-in-polygon tests, so step()
-                does it once and passes the result here and to telemetry.
+                step; step() counts them once and passes the result here and
+                to telemetry.
 
         Returns:
             Tuple of (terminated, truncated).
@@ -1091,15 +1095,13 @@ class RacingEnv(gym.Env):
         return terminated, truncated
 
     def _count_wheels_inside_track(self) -> int:
-        """Count how many wheels are inside the track boundaries."""
+        """Count how many wheels are within half the track width of its centerline."""
         wheel_positions = get_wheel_positions(self.vehicle_spec, self.state)
-        wheels_inside = 0
-
-        for wheel_pos in wheel_positions:
-            if self.track.is_point_inside_track(wheel_pos):
-                wheels_inside += 1
-
-        return wheels_inside
+        near = self._track_state_for(np.array([self.state.x, self.state.y]))["closest_idx"]
+        distances = self.track.centerline_distances(
+            wheel_positions, near, self.WHEEL_SEARCH_M
+        )
+        return int(np.count_nonzero(distances <= self.track.width / 2.0))
 
     # =========================================================================
     # Telemetry and Logging

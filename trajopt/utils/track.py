@@ -200,6 +200,41 @@ class Track:
         assert self._track_polygon is not None
         return bool(self._track_polygon.contains(Point(point)))
 
+    def centerline_distances(self, points: np.ndarray, near: int, reach: float) -> np.ndarray:
+        """Distance from each point to the centerline, around a known sample.
+
+        The distance is to the polyline's segments, not to its samples, so a
+        point is on track exactly when it is within half the width: the track
+        polygon is the band the boundaries offset from these same samples, up
+        to the sagitta of its chords, under 2 cm at the 1 m arc step. That
+        makes this a substitute for `is_point_inside_track` at a fraction of
+        its cost -- four polygon tests were a third of an environment step.
+
+        Only the segments within `reach` metres of `near` are searched, which
+        is also what keeps the answer local: where a circuit doubles back, a
+        point can be nearer another stretch of track than the one it is on.
+
+        Args:
+            points: Query positions, shape (P, 2).
+            near: A centerline index close to the points.
+            reach: Arc length searched either side of `near`, in metres.
+
+        Returns:
+            Distances in metres, shape (P,).
+        """
+        centerline = self.interpolated_centerline
+        span = int(np.ceil(reach / self.arc_step))
+        window = centerline[np.arange(near - span, near + span + 2) % len(centerline)]
+        start, segment = window[:-1], np.diff(window, axis=0)
+
+        offset = points[:, None, :] - start[None, :, :]
+        along = np.clip(
+            np.sum(offset * segment, axis=2) / np.sum(segment * segment, axis=1), 0.0, 1.0
+        )
+        gap = offset - along[:, :, None] * segment[None, :, :]
+        distances: np.ndarray = np.sqrt(np.min(np.sum(gap * gap, axis=2), axis=1))
+        return distances
+
     def closest_index(self, point: np.ndarray) -> int:
         """Index of the nearest interpolated centerline sample to `point`.
 
