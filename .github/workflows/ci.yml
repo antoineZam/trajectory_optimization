@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: trajopt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.2.1
+
+      # torch pulls the CUDA wheels on Linux, a few GB: keep the environment
+      # between runs and rebuild it only when the lock file changes.
+      - name: Cache the virtualenv
+        uses: actions/cache@v4
+        with:
+          path: trajopt/.venv
+          key: venv-${{ runner.os }}-py3.13-${{ hashFiles('trajopt/poetry.lock') }}
+
+      - name: Install dependencies
+        run: |
+          poetry config virtualenvs.in-project true
+          poetry install --no-interaction --no-root
+
+      - name: Lint
+        run: poetry run ruff check .
+
+      - name: Type check
+        run: poetry run mypy .
+
+      - name: Test
+        run: poetry run pytest -q
