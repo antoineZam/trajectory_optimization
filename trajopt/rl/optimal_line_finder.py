@@ -767,9 +767,9 @@ def _print_training_info(
     print(f"  Max steering: {np.degrees(spec.max_steering_angle):.1f}°")
 
     # Observation space
-    print("\nOBSERVATION SPACE (21D - Track-Relative):")
+    print(f"\nOBSERVATION SPACE ({RacingEnv.OBS_DIM}D - Track-Relative):")
     print("  Vehicle Dynamics (5D): speed, lateral vel, yaw rate, slip angle, steering")
-    print("  Track Position (5D): lateral offset, heading error, progress, boundaries")
+    print("  Track Position (4D): lateral offset, heading error, boundaries")
     print("  Lookahead (8D): 4 points ahead (distance, angle)")
     print("  Control Context (3D): prev throttle, brake, steer")
 

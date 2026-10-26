@@ -4,9 +4,9 @@ Racing Environment for Trajectory Optimization using Reinforcement Learning.
 This environment implements a racing simulation where an RL agent learns to
 drive a vehicle around a track as fast as possible while staying within boundaries.
 
-Observation Space (21D):
+Observation Space (20D):
     - Vehicle Dynamics (5D): speed, lateral velocity, yaw rate, slip angle, steering
-    - Track Position (5D): lateral offset, heading error, progress, boundary distances
+    - Track Position (4D): lateral offset, heading error, boundary distances
     - Lookahead (8D): 4 points ahead in vehicle-relative polar coordinates
     - Control Context (3D): previous throttle, brake, steer
 
@@ -160,10 +160,13 @@ class RacingEnv(gym.Env):
 
     # Observation space dimensions
     VEHICLE_DYNAMICS_DIM = 5
-    TRACK_POSITION_DIM = 5
+    # No progress around the lap: it says where the car is on one circuit and
+    # nothing on another, and a policy trained on several circuits could only
+    # read it as a lap-specific memory -- one more thing that cannot carry over.
+    TRACK_POSITION_DIM = 4
     LOOKAHEAD_DIM = 8  # 4 points × 2 (distance, angle)
     CONTROL_CONTEXT_DIM = 3
-    OBS_DIM = VEHICLE_DYNAMICS_DIM + TRACK_POSITION_DIM + LOOKAHEAD_DIM + CONTROL_CONTEXT_DIM  # 21
+    OBS_DIM = VEHICLE_DYNAMICS_DIM + TRACK_POSITION_DIM + LOOKAHEAD_DIM + CONTROL_CONTEXT_DIM  # 20
 
     # Number of lookahead points
     NUM_LOOKAHEAD_POINTS = 4
@@ -310,7 +313,7 @@ class RacingEnv(gym.Env):
         Create the observation space with properly defined bounds.
 
         Returns:
-            Box observation space with 21 dimensions.
+            Box observation space with OBS_DIM dimensions.
         """
         # Define bounds for each observation component
         obs_low = np.array([
@@ -321,10 +324,9 @@ class RacingEnv(gym.Env):
             -1.0,   # slip_angle_normalized [-1, 1]
             -1.0,   # steering_angle_normalized [-1, 1]
 
-            # Track Position (5D)
+            # Track Position (4D)
             -2.0,   # lateral_offset_normalized (can exceed track width)
             -1.0,   # heading_error_normalized [-1, 1] (angle / pi)
-            0.0,    # track_progress [0, 1]
             0.0,    # left_boundary_distance_normalized [0, inf)
             0.0,    # right_boundary_distance_normalized [0, inf)
 
@@ -348,10 +350,9 @@ class RacingEnv(gym.Env):
             1.0,    # slip_angle_normalized
             1.0,    # steering_angle_normalized
 
-            # Track Position (5D)
+            # Track Position (4D)
             2.0,    # lateral_offset_normalized
             1.0,    # heading_error_normalized
-            1.0,    # track_progress
             3.0,    # left_boundary_distance_normalized
             3.0,    # right_boundary_distance_normalized
 
@@ -565,7 +566,7 @@ class RacingEnv(gym.Env):
         Compute the observation vector.
 
         Returns:
-            Numpy array of shape (21,) containing the observation.
+            Numpy array of shape (OBS_DIM,) containing the observation.
         """
         s = self.state
         current_pos = np.array([s.x, s.y])
@@ -602,7 +603,7 @@ class RacingEnv(gym.Env):
         # observed value.
 
         # =====================================================================
-        # Track Position (5D)
+        # Track Position (4D)
         # =====================================================================
 
         # Lateral offset normalized by half track width
@@ -614,9 +615,6 @@ class RacingEnv(gym.Env):
         heading_diff = s.yaw - track_state["track_heading"]
         heading_diff = math.atan2(math.sin(heading_diff), math.cos(heading_diff))
         heading_error_normalized = heading_diff / math.pi  # [−1, 1]
-
-        # Track progress
-        track_progress = track_state["track_progress"]
 
         # Boundary distances (normalized)
         # Using signed offset to compute approximate boundary distances
@@ -657,10 +655,9 @@ class RacingEnv(gym.Env):
             slip_angle_normalized,
             steering_angle_normalized,
 
-            # Track Position (5D)
+            # Track Position (4D)
             lateral_offset_normalized,
             heading_error_normalized,
-            track_progress,
             left_boundary_normalized,
             right_boundary_normalized,
 
