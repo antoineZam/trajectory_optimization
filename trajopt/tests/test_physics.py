@@ -139,6 +139,28 @@ def test_steady_state_yaw_rate_matches_kinematic_model(
     )
 
 
+@pytest.mark.parametrize("speed", [0.3, 0.6])
+def test_a_creeping_car_turns_on_its_steering_geometry(
+    vehicle_spec: VehicleSpec, speed: float
+):
+    """Near rest the tyres roll where they point: yaw rate vx * tan(delta) / L.
+
+    A slip angle divides by the forward speed, which was floored at 1 m/s, so
+    a car creeping at 0.5 m/s turned twice as tight as its steering allows.
+    """
+    steer = 0.2
+    state = _state(vx=speed, gear=1)
+    for _ in range(20):
+        state = step_dynamics(vehicle_spec, state, DT, 0.0, 0.0, steer)
+
+    kinematic = state.vx * np.tan(steer) / vehicle_spec.wheelbase
+    rear_axle = vehicle_spec.wheelbase * vehicle_spec.mass_split_front
+    assert state.yaw_rate == pytest.approx(kinematic, rel=0.01)
+    assert state.vy == pytest.approx(rear_axle * kinematic, rel=0.01), (
+        "the rear axle must not slide sideways"
+    )
+
+
 @pytest.mark.parametrize("front_share", [0.40, 0.60])
 def test_where_the_mass_sits_does_not_skew_the_balance(
     vehicle_spec: VehicleSpec, front_share: float

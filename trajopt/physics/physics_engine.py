@@ -126,6 +126,14 @@ MAX_POSITION_M = 1e6
 # next up to ~8 m/s.
 PHYSICS_DT = 0.005
 
+# Below KINEMATIC_SPEED_MPS the tyres roll where they point -- the kinematic
+# bicycle -- and above DYNAMIC_SPEED_MPS they slip; in between the two are
+# blended. A slip angle divides the contact patch's lateral velocity by the
+# forward one, so it means nothing near rest: flooring that speed at 1 m/s
+# made a car creeping at 0.5 m/s turn twice as tight as its steering allows.
+KINEMATIC_SPEED_MPS = 1.0
+DYNAMIC_SPEED_MPS = 3.0
+
 # How long the body takes to pitch and roll onto a new acceleration, est. A
 # GT3's sprung mass rides at ~3 Hz with ~0.7 damping, a response of 50-70 ms.
 # The load transfer used to trail the acceleration by exactly one step, which
@@ -467,6 +475,8 @@ def _integrate(
     max_steer_angle = get_max_steering_angle(spec, math.hypot(s.vx, s.vy))
     steer = min(max(steer, -max_steer_angle), max_steer_angle)
     sin_steer, cos_steer = math.sin(steer), math.cos(steer)
+    # Kinematic bicycle: the path's curvature, and the body's slip per unit vx
+    kinematic_curvature = math.tan(steer) / spec.wheelbase
 
     # Aéro: both forces grow with v^2.
     drag_per_v2, downforce_per_v2 = aero_forces(spec, 1.0)
@@ -584,10 +594,9 @@ def _integrate(
         # its travel, so steering enters with the sign of vx. With a fixed
         # sign the front tyre pushed along its own slide and fed energy into
         # the car.
-        vx_safe = max(abs(vx), 1.0)
         travel = math.copysign(1.0, vx)  # +1 forwards, -1 backwards
-        alpha_f = math.atan2(vy + lf * yaw_rate, vx_safe) - travel * steer
-        alpha_r = math.atan2(vy - lr * yaw_rate, vx_safe)
+        alpha_f = math.atan2(vy + lf * yaw_rate, abs(vx)) - travel * steer
+        alpha_r = math.atan2(vy - lr * yaw_rate, abs(vx))
 
         # Linear cornering stiffness with saturation at Fy_max.
         Ca_f = Fy_max_front / ALPHA_PEAK
@@ -625,11 +634,14 @@ def _integrate(
         # response.
         Fx_front = min(max(Fx_front, -Fy_max_front), Fy_max_front)
         Fx_rear = min(max(Fx_rear, -Fy_max_rear), Fy_max_rear)
+        direction = 1.0 if vx > 0.0 else -1.0 if vx < 0.0 else 0.0  # 0 at rest
+        # Rolling where they point, the tyres carry no lateral slip to share
+        # their grip with.
+        rolling_ax = (Fx_front + Fx_rear - direction * drag) / mass
 
         Fx_front, Fy_front = _apply_friction_circle(Fx_front, Fy_front, Fy_max_front)
         Fx_rear, Fy_rear = _apply_friction_circle(Fx_rear, Fy_rear, Fy_max_rear)
 
-        direction = 1.0 if vx > 0.0 else -1.0 if vx < 0.0 else 0.0  # 0 at rest
         Fx_long = Fx_front + Fx_rear - direction * drag
 
         # Equations of motion (planar bicycle model)
@@ -643,11 +655,25 @@ def _integrate(
         # explicitly, as this used to, grew the speed by sqrt(1 + (r*dt)^2)
         # every step: a car spinning at 8 rad/s coasted from 40 m/s up to
         # 56 m/s.
+        dynamic = min(max(
+            (v - KINEMATIC_SPEED_MPS) / (DYNAMIC_SPEED_MPS - KINEMATIC_SPEED_MPS), 0.0
+        ), 1.0)
+        rolling_vx = vx + dt * rolling_ax
         yaw_rate = yaw_rate + dt * yaw_acc
         turn = dt * yaw_rate
         vx, vy = vx + dt * ax, vy + dt * ay
         cos_turn, sin_turn = math.cos(turn), math.sin(turn)
         vx, vy = vx * cos_turn + vy * sin_turn, vy * cos_turn - vx * sin_turn
+        if dynamic < 1.0:
+            # Kinematic bicycle: yaw rate vx * tan(delta) / L, and the CG
+            # drifting sideways at lr / L of it, as it sits behind the front axle.
+            rolling_yaw_rate = rolling_vx * kinematic_curvature
+            vx = dynamic * vx + (1.0 - dynamic) * rolling_vx
+            vy = dynamic * vy + (1.0 - dynamic) * lr * rolling_yaw_rate
+            yaw_rate = dynamic * yaw_rate + (1.0 - dynamic) * rolling_yaw_rate
+            ax = dynamic * ax + (1.0 - dynamic) * rolling_ax
+            ay = dynamic * ay + (1.0 - dynamic) * rolling_vx * rolling_yaw_rate
+            turn = dt * yaw_rate
         yaw = yaw + turn
         cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
         x = x + dt * (vx * cos_yaw - vy * sin_yaw)
