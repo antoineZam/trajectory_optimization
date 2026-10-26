@@ -128,3 +128,35 @@ def test_centerline_distance_agrees_with_the_track_polygon(track: Track):
             f"{point} is {distance:.3f} m from the centerline, half width {half_width} m"
         )
     assert checked > 250
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mean_curvature_of_a_circle_is_one_over_its_radius(reverse: bool):
+    """Left turns positive, right turns negative, across the start line too."""
+    from utils.track import make_oval_track
+
+    circle = make_oval_track(a=50.0, b=50.0, n=600, width=12.0)
+    if reverse:
+        circle.centerline = circle.centerline[::-1].copy()
+    expected = -0.02 if reverse else 0.02
+    samples = len(circle.interpolated_centerline)
+
+    for start in (0, samples // 2, samples - 1):
+        assert circle.mean_curvature(start, 0.0, 100.0) == pytest.approx(expected, rel=0.01)
+        assert circle.mean_curvature(start, 150.0, 400.0) == pytest.approx(expected, rel=0.01)
+
+
+def test_consecutive_stretches_add_up_to_a_full_turn():
+    """Stretch by stretch, every corner is counted whole: a lap turns 2 pi.
+
+    Curvature sampled at a few points would miss a corner shorter than the
+    gap between them; the mean over a stretch is its total turn, exactly.
+    """
+    from utils.track_library import build_track
+
+    monza = build_track("monza")
+    lap_turn = sum(
+        monza.mean_curvature(start, 0.0, 250.0) * 250.0
+        for start in range(0, len(monza.interpolated_centerline), 250)
+    )
+    assert abs(lap_turn) == pytest.approx(2.0 * np.pi, rel=0.02)

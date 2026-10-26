@@ -37,6 +37,7 @@ class Track:
     # The interpolated centerline as Python floats, for per-step scalar code
     _centerline_x: list[float] | None = None
     _centerline_y: list[float] | None = None
+    _heading: list[float] | None = None
 
     def __post_init__(self):
         # Allow lazy computation of interpolated track
@@ -69,6 +70,49 @@ class Track:
             self._centerline_x = centerline[:, 0].tolist()
             self._centerline_y = centerline[:, 1].tolist()
         return self._centerline_x, self._centerline_y
+
+    @property
+    def unwrapped_heading(self) -> list[float]:
+        """Heading of each centerline segment, unwrapped, as Python floats (rad).
+
+        Entry i is the direction from sample i to sample i + 1. Unwrapped, the
+        difference between two entries is the total turn between them, so the
+        mean curvature of any stretch is a subtraction away.
+        """
+        if self._heading is None:
+            centerline = self.interpolated_centerline
+            segments = np.roll(centerline, -1, axis=0) - centerline
+            self._heading = np.unwrap(np.arctan2(segments[:, 1], segments[:, 0])).tolist()
+        return self._heading
+
+    def mean_curvature(self, start: int, begin: float, end: float) -> float:
+        """Mean curvature of the centerline from `begin` to `end` metres past sample `start`.
+
+        That is the stretch's total turn over its length, left positive, so a
+        corner shorter than the stretch still counts in full -- sampling the
+        curvature at a few points would step over it.
+
+        Args:
+            start: Centerline index the distances are measured from.
+            begin: Start of the stretch, metres along the centerline.
+            end: End of the stretch, beyond `begin`.
+
+        Returns:
+            Mean curvature (1/m).
+        """
+        heading = self.unwrapped_heading
+        count = len(heading)
+        # The turn over a whole lap: to the last segment, then across the seam
+        # back onto the first. A simple closed circuit makes it +/- 2 pi.
+        seam = math.remainder(heading[0] - heading[-1], 2.0 * math.pi)
+        lap_turn = heading[-1] - heading[0] + seam
+
+        def at(offset: float) -> float:
+            index = start + self.index_offset_for_distance(offset)
+            laps, within = divmod(index, count)
+            return heading[within] + laps * lap_turn
+
+        return (at(end) - at(begin)) / (end - begin)
 
     @property
     def interpolated_centerline(self) -> np.ndarray:
