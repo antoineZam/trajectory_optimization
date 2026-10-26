@@ -158,7 +158,7 @@ def test_several_tracks_are_drawn_across_episodes(track, vehicle_spec):
         env.reset(seed=episode)
         seen.add(env.track.name)
         assert env.max_steps == pytest.approx(
-            3.0 * env.track.lap_length / env.cfg.target_speed / env.cfg.dt, abs=1
+            3.0 * env.track.lap_length / env.cfg.budget_speed / env.cfg.dt, abs=1
         )
 
     assert seen == {t.name for t in tracks}
@@ -285,6 +285,17 @@ def test_progress_reward_is_conservative(env: RacingEnv):
     assert net == pytest.approx(0.0, abs=1e-6), (
         f"zero net displacement earned {net:.1f} reward"
     )
+
+
+def test_every_second_on_track_has_a_cost(env: RacingEnv):
+    """Paid per metre alone, a lap was worth as much at walking pace as flat out.
+
+    A step that makes no progress, dead centre, costs exactly the time it took.
+    """
+    env.reset(seed=0)
+    reward = env._compute_reward(_synthetic_track_state(env, 0.1), False, 0.0)
+
+    assert reward == pytest.approx(-env.cfg.time_penalty * env.cfg.dt)
 
 
 def test_lap_completion_is_terminal_not_truncated(env: RacingEnv):

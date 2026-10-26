@@ -60,7 +60,7 @@ class RLConfig:
     # allowance in *laps* instead of in steps -- see `max_steps_lap_factor`.
     max_steps: int | None = None
     # Episode budget in reference laps, when max_steps is None. The reference
-    # lap is the track length at `target_speed`; 3 laps of allowance is 1458
+    # lap is the track length at `budget_speed`; 3 laps of allowance is 1458
     # steps on the sample oval, within 3% of the 1500 tuned there.
     max_steps_lap_factor: float = 3.0
 
@@ -70,9 +70,11 @@ class RLConfig:
     max_yaw_rate: float = 3.0  # rad/s
     max_lookahead_distance: float = 100.0  # meters
 
-    # Target speeds for reward shaping
-    target_speed: float = 25.0  # m/s (~90 km/h) - optimal racing speed
-    min_speed: float = 5.0  # m/s - minimum acceptable speed
+    # Pace the episode budget is counted at (m/s). Not a speed the reward aims
+    # for: it used to be one, and a bonus that topped out at 37.5 m/s, with a
+    # dip at 25 m/s, told a car good for 80 m/s where to stop trying.
+    budget_speed: float = 25.0
+    min_speed: float = 5.0  # m/s - lowest random start, and the fixed start
 
     # Reward weights, in O(1) units.
     #
@@ -84,10 +86,15 @@ class RLConfig:
     # then spent the entire gradient budget on the critic. The policy's action
     # std was still 1.09 after 2M steps -- its initialisation.
     #
-    # Reference lap (607.3 m, ~540 steps): progress 60.7, checkpoints 20,
-    # lap bonus 15 -> ~96 total, with milestones about 37% of the return.
+    # Reference lap (607.3 m, ~500 steps): progress 60.7, time -12.5,
+    # checkpoints 20, lap bonus 15 -> ~83 total, milestones about 40% of it.
     progress_reward_scale: float = 0.1  # Reward per METER of forward progress
-    speed_reward_scale: float = 0.03  # Reward for maintaining good speed
+    # Cost of every second on track. Paid per metre and nothing else, a lap
+    # was worth the same at any pace -- the only pressure to be quick was the
+    # discount -- and crawling was safe: an agent spent its first 400k steps
+    # creeping round at a few m/s. At 0.5 per second, anything under 5 m/s
+    # costs more than it earns.
+    time_penalty: float = 0.5
     centerline_reward_scale: float = 0.02  # Edge-proximity penalty scale
 
     # Milestone rewards: ~37% of a completed lap's return
@@ -308,12 +315,12 @@ class RacingEnv(gym.Env):
 
         Returns:
             `cfg.max_steps` if it is set, otherwise the number of steps needed
-            to cover `cfg.max_steps_lap_factor` laps at `cfg.target_speed`.
+            to cover `cfg.max_steps_lap_factor` laps at `cfg.budget_speed`.
         """
         if self.cfg.max_steps is not None:
             return int(self.cfg.max_steps)
 
-        reference_lap = self.track.lap_length / self.cfg.target_speed
+        reference_lap = self.track.lap_length / self.cfg.budget_speed
         return int(np.ceil(self.cfg.max_steps_lap_factor * reference_lap / self.cfg.dt))
 
     def _resolve_num_checkpoints(self) -> int:
@@ -999,17 +1006,18 @@ class RacingEnv(gym.Env):
         Compute the reward for the current step.
 
         Reward Design Principles:
-        - Dense positive rewards for good behavior (progress, speed, centerline)
+        - Progress paid per metre, less a cost per second: a lap is worth
+          more the faster it is driven
         - Sparse large bonuses for milestones (checkpoints, lap completion)
         - Small penalties that don't dominate the positive signal
-        - Net positive reward during normal on-track driving
+        - Net positive reward during normal on-track driving above 5 m/s
 
         Measured magnitudes per step at ~23 m/s on the centerline:
         - Progress: ~0.11 (main signal, = meters travelled x 0.1)
-        - Speed:    ~0.015 (bonus for being at or above target speed)
+        - Time:    -0.025 (time_penalty x dt)
         - Edge:      0.0 while away from the boundary
-        Over a reference lap (607.3 m, ~540 steps): progress 60.7,
-        checkpoints 20, lap bonus 15, total ~96.
+        Over a reference lap (607.3 m, ~500 steps): progress 60.7, time
+        -12.5, checkpoints 20, lap bonus 15, total ~83.
         """
         reward = 0.0
         current_pos = (self.state.x, self.state.y)
@@ -1045,28 +1053,9 @@ class RacingEnv(gym.Env):
         self._prev_position = current_pos
 
         # =====================================================================
-        # 2. SPEED REWARD (Encourage maintaining good racing speed)
+        # 2. TIME COST (the lap is a race against the clock)
         # =====================================================================
-        speed = math.hypot(self.state.vx, self.state.vy)
-
-        if on_track:
-            # Reward for being at or above target speed
-            if speed >= self.cfg.target_speed:
-                # Bonus for being fast (capped to avoid rewarding reckless speed)
-                speed_bonus = min(speed / self.cfg.target_speed, 1.5) - 1.0
-                speed_reward = speed_bonus * self.cfg.speed_reward_scale
-            elif speed >= self.cfg.min_speed:
-                # Proportional reward for acceptable speed range
-                speed_ratio = (
-                    (speed - self.cfg.min_speed)
-                    / (self.cfg.target_speed - self.cfg.min_speed)
-                )
-                speed_reward = speed_ratio * self.cfg.speed_reward_scale * 0.5
-            else:
-                # Small penalty for being too slow (but not harsh)
-                speed_reward = -0.02 * (self.cfg.min_speed - speed) / self.cfg.min_speed
-
-            reward += speed_reward
+        reward -= self.cfg.time_penalty * self.cfg.dt
 
         # =====================================================================
         # 3. BOUNDARY PENALTY (penalise being near or beyond the track edge,

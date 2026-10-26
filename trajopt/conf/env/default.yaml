@@ -11,7 +11,7 @@ dt: 0.05          # Timestep in seconds
 # 7 km circuits has no single right answer in steps, only in laps. Pin an
 # integer to force one budget on every track.
 max_steps: null
-max_steps_lap_factor: 3.0   # laps of allowance at target_speed; on the 607 m
+max_steps_lap_factor: 3.0   # laps of allowance at budget_speed; on the 607 m
                             # sample oval that is 1458 steps, the budget this
                             # was originally tuned to.
 
@@ -21,17 +21,17 @@ max_lateral_velocity: 10.0    # m/s
 max_yaw_rate: 3.0             # rad/s
 max_lookahead_distance: 100.0 # meters
 
-# --- Reward shaping targets ---------------------------------------------------
-target_speed: 25.0  # m/s - optimal racing speed
-min_speed: 5.0      # m/s - minimum acceptable speed
+# --- Speeds -------------------------------------------------------------------
+budget_speed: 25.0  # m/s - pace the episode budget is counted at, not a target
+min_speed: 5.0      # m/s - lowest random start, and the fixed start of the export
 
 # --- Dense reward weights -----------------------------------------------------
 # Kept in O(1) physical units so VecNormalize's return scale stays sane.
 progress_reward_scale: 0.1   # Reward per METER of forward progress
-speed_reward_scale: 0.03
+time_penalty: 0.5            # Cost per SECOND: a lap pays more the faster it is
 centerline_reward_scale: 0.02  # Edge-proximity penalty scale
 
-# --- Milestone rewards (~37% of a completed lap's return) ---------------------
+# --- Milestone rewards (~40% of a completed lap's return) ---------------------
 checkpoint_bonus: 5.0
 lap_completion_bonus: 15.0
 
