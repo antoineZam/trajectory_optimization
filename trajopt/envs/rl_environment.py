@@ -21,12 +21,14 @@ import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
+from typing import Any
 
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
 from physics.physics_engine import (
+    CLAMP_EVENTS,
     VehicleSpec,
     VehicleState,
     get_max_steering_angle,
@@ -260,10 +262,18 @@ class RacingEnv(gym.Env):
         # Seed for the local closest-point search; None forces a global one.
         self._last_closest_idx: int | None = None
 
+        # Safety-clamp trips and integration failures this episode. The
+        # physics counts them in CLAMP_EVENTS, a global of whichever process
+        # runs it -- each SubprocVecEnv worker has its own copy, and nothing
+        # read any of them, so a run could train on clamped physics unseen.
+        self.physics_events: dict[str, int] = dict.fromkeys(CLAMP_EVENTS, 0)
+        self.physics_diverged = False
+
         # Statistics
         self.termination_stats = {
             "wheel_violations": 0,
             "off_track": 0,
+            "physics_diverged": 0,
             "max_steps": 0,
             "lap_completed": 0,
             "total_episodes": 0,
@@ -767,6 +777,8 @@ class RacingEnv(gym.Env):
         self.lap_completed = False
         self.checkpoints_hit = set()
         self.current_checkpoint = 0
+        self.physics_events = dict.fromkeys(CLAMP_EVENTS, 0)
+        self.physics_diverged = False
 
         # Reset control history
         self.prev_throttle = 0.0
@@ -809,10 +821,17 @@ class RacingEnv(gym.Env):
         steer_angle = steer_command * self.vehicle_spec.max_steering_angle
 
         # Update physics
+        clamps_before = tuple(CLAMP_EVENTS.values())
         self.state = step_dynamics(
             self.vehicle_spec, self.state, self.cfg.dt, throttle, brake, steer_angle
         )
         self.step_count += 1
+        if tuple(CLAMP_EVENTS.values()) != clamps_before:
+            for key, before in zip(CLAMP_EVENTS, clamps_before, strict=True):
+                self.physics_events[key] += CLAMP_EVENTS[key] - before
+            # A diverged step hands back the previous state: the car would
+            # sit frozen while the episode ran on.
+            self.physics_diverged = self.physics_events["non_finite"] > 0
 
         # Store control history for next observation
         self.prev_throttle = throttle
@@ -854,10 +873,12 @@ class RacingEnv(gym.Env):
                 self._end_episode_telemetry()
 
         # Pass episode results to the callback via info dict
-        info = {}
+        info: dict[str, Any] = {}
         if terminated or truncated:
             info["checkpoints_hit"] = len(self.checkpoints_hit)
             info["lap_completed"] = self.lap_completed
+            info["physics_clamps"] = dict(self.physics_events)
+            info["physics_diverged"] = self.physics_diverged
 
         return self._get_obs(), reward, terminated, truncated, info
 
@@ -1081,6 +1102,11 @@ class RacingEnv(gym.Env):
             terminated = True
             self.termination_stats["off_track"] += 1
 
+        # The integration failed and the car stopped moving with it
+        if self.physics_diverged:
+            terminated = True
+            self.termination_stats["physics_diverged"] += 1
+
         # Episode limits.
         # A finished lap is a task-terminal state, not a time-limit
         # truncation: reporting it as truncated makes SB3 bootstrap V(s')
@@ -1169,6 +1195,8 @@ class RacingEnv(gym.Env):
 
         if self.lap_completed:
             reason = "lap_completed"
+        elif self.physics_diverged:
+            reason = "physics_diverged"
         elif self.step_count >= self.max_steps:
             reason = "max_steps"
         else:
@@ -1191,6 +1219,7 @@ class RacingEnv(gym.Env):
         print(f"{'='*50}")
         print(f"Wheel violations: {self.termination_stats['wheel_violations']}")
         print(f"Off track: {self.termination_stats['off_track']}")
+        print(f"Physics diverged: {self.termination_stats['physics_diverged']}")
         print(f"Max steps: {self.termination_stats['max_steps']}")
         print(f"Lap completed: {self.termination_stats['lap_completed']}")
         print(f"{'='*50}")

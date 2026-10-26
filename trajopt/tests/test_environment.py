@@ -507,3 +507,53 @@ def test_telemetry_reports_the_real_checkpoint_count(
     assert "CP: 0/7" in capsys.readouterr().out
     summary = env.telemetry.end_episode(False, "test", "standard")
     assert summary.max_checkpoints == 7
+
+
+def test_physics_clamps_are_reported_with_the_episode(track, vehicle_spec, monkeypatch):
+    """Every safety-clamp trip of an episode shows up in its final info.
+
+    The clamps count their trips in a global of the process running the
+    physics, which in training is a worker nobody reads from.
+    """
+    import envs.rl_environment as rl_environment
+
+    real_step = rl_environment.step_dynamics
+
+    def clamping_step(*args):
+        rl_environment.CLAMP_EVENTS["yaw_rate"] += 1
+        return real_step(*args)
+
+    monkeypatch.setattr(rl_environment, "step_dynamics", clamping_step)
+    env = RacingEnv(track=track, veh_spec=vehicle_spec, cfg=RLConfig(max_steps=5),
+                    enable_telemetry=False)
+    env.reset(seed=0)
+    for _ in range(5):
+        _, _, terminated, truncated, info = env.step(np.array([0.5, 0.0, 0.0], dtype=np.float32))
+
+    assert truncated and not terminated
+    assert info["physics_clamps"]["yaw_rate"] == 5
+    assert not info["physics_diverged"]
+
+    env.reset(seed=1)
+    assert not any(env.physics_events.values()), "the count leaked into the next episode"
+
+
+def test_a_diverged_integration_ends_the_episode(track, vehicle_spec, monkeypatch):
+    """A step that went non-finite hands back the old state; the episode must stop.
+
+    Otherwise the car sits frozen where it diverged and the episode runs on.
+    """
+    import envs.rl_environment as rl_environment
+
+    def diverging_step(spec, state, *args):
+        rl_environment.CLAMP_EVENTS["non_finite"] += 1
+        return state
+
+    monkeypatch.setattr(rl_environment, "step_dynamics", diverging_step)
+    env = RacingEnv(track=track, veh_spec=vehicle_spec, enable_telemetry=False)
+    env.reset(seed=0)
+    _, _, terminated, truncated, info = env.step(np.array([0.5, 0.0, 0.0], dtype=np.float32))
+
+    assert terminated and not truncated
+    assert info["physics_diverged"]
+    assert info["physics_clamps"]["non_finite"] == 1
