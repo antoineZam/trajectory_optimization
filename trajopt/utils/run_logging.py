@@ -67,10 +67,13 @@ def capture_console(log_path: str | Path):
     # console encoding is cp1252, which cannot represent most of what shows up
     # in progress output.
     for stream in (original_stdout, original_stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue  # not a reconfigurable TextIOWrapper (e.g. pytest capture)
         try:
-            stream.reconfigure(errors="backslashreplace")
-        except (AttributeError, ValueError):
-            pass  # not a reconfigurable TextIOWrapper (e.g. pytest capture)
+            reconfigure(errors="backslashreplace")
+        except ValueError:
+            pass
 
     with path.open("a", encoding="utf-8") as handle:
         sys.stdout = _Tee(original_stdout, handle)
