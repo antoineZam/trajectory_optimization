@@ -128,8 +128,8 @@ class RacingTelemetry:
         lap_completed: bool,
         termination_reason: str,
         training_phase: str,
-    ) -> EpisodeSummary:
-        """End current episode and generate summary."""
+    ) -> EpisodeSummary | None:
+        """End current episode and generate summary, or None if nothing was logged."""
         if not self.current_episode_frames:
             return None
 
@@ -157,7 +157,7 @@ class RacingTelemetry:
         for i in range(1, len(frames)):
             change = abs(frames[i].steer_command - frames[i-1].steer_command)
             steering_changes.append(change)
-        steering_smoothness = np.var(steering_changes) if steering_changes else 0.0
+        steering_smoothness = float(np.var(steering_changes)) if steering_changes else 0.0
 
         # Time on track percentage
         wheels_inside_counts = [f.wheels_inside for f in frames]
@@ -173,20 +173,24 @@ class RacingTelemetry:
             lap_time=lap_time,
             checkpoints_hit=max(f.current_checkpoint for f in frames) if frames else 0,
             max_checkpoints=frames[-1].max_checkpoints,
-            average_speed=np.mean(speeds) if speeds else 0.0,
+            average_speed=float(np.mean(speeds)) if speeds else 0.0,
             max_speed=max(speeds) if speeds else 0.0,
             total_distance=total_distance,
-            average_center_distance=np.mean(center_distances) if center_distances else 0.0,
+            average_center_distance=(
+                float(np.mean(center_distances)) if center_distances else 0.0
+            ),
             average_racing_line_distance=(
-                np.mean(racing_line_distances)
+                float(np.mean(racing_line_distances))
                 if racing_line_distances else 0.0
             ),
             time_on_track=time_on_track,
-            average_steering_magnitude=np.mean(steering_commands) if steering_commands else 0.0,
+            average_steering_magnitude=(
+                float(np.mean(steering_commands)) if steering_commands else 0.0
+            ),
             max_steering_used=max(np.degrees(steering_angles)) if steering_angles else 0.0,
             steering_smoothness=steering_smoothness,
             total_reward=sum(rewards) if rewards else 0.0,
-            average_reward_per_step=np.mean(rewards) if rewards else 0.0,
+            average_reward_per_step=float(np.mean(rewards)) if rewards else 0.0,
             termination_reason=termination_reason,
             training_phase=training_phase
         )
