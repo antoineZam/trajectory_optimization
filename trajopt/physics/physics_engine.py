@@ -40,8 +40,6 @@ class VehicleSpec:
     # Tires & suspension (simplified)
     k_spring_front: float
     k_spring_rear: float
-    camber: float
-    toe: float
     mu0: float # base friction coefficient
     alpha_muFz: float # mu = mu0 * (1 + alpha*(Fz-Ref)/Ref)
     wheel_radius: float # rolling radius of the driven tyres (m)
@@ -92,8 +90,6 @@ class VehicleSpec:
             drive_split_front=pw.repartition_couple_avant,
             k_spring_front=st.raideur_suspension.front,
             k_spring_rear=st.raideur_suspension.rear,
-            camber=st.geometrie_pneus.carrossage,
-            toe=st.geometrie_pneus.pincement,
             mu0=st.modele_pneu_adherence.mu0,
             alpha_muFz=st.modele_pneu_adherence.alpha,
             wheel_radius=st.rayon_roue,

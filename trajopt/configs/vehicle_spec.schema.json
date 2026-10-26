@@ -85,14 +85,6 @@
           },
           "required": ["front", "rear"]
         },
-        "geometrie_pneus": {
-          "type": "object",
-          "properties": {
-            "carrossage": { "type": "number" },
-            "pincement": { "type": "number" }
-          },
-          "required": ["carrossage", "pincement"]
-        },
         "modele_pneu_adherence": {
           "type": "object",
           "properties": {
@@ -105,7 +97,6 @@
       "required": [
         "type_suspension",
         "raideur_suspension",
-        "geometrie_pneus",
         "modele_pneu_adherence"
       ]
     },

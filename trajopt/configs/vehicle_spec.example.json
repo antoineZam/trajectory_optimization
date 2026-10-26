@@ -35,7 +35,6 @@
   "suspension_tires": {
     "type_suspension": "Double triangulation",
     "raideur_suspension": { "front": 32000, "rear": 32000 },
-    "geometrie_pneus": { "carrossage": -2.0, "pincement": 0.1 },
     "modele_pneu_adherence": { "mu0": 1.95, "alpha": -0.36 },
     "rayon_roue": 0.35
   },

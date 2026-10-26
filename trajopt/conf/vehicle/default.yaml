@@ -49,9 +49,6 @@ suspension_tires:
   raideur_suspension:             # wheel rates in roll, anti-roll bars included; only their ratio
     front: 32000                  # counts, splitting the lateral load transfer 50/50, est.
     rear: 32000
-  geometrie_pneus:
-    carrossage: -2.0
-    pincement: 0.1
   modele_pneu_adherence:
     # Together: 2.0-2.5 g braking at speed (Brembo), ~1.6 g in slow corners and
     # 2 g in fast ones (est.) once the inside tyres unload

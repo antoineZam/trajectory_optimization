@@ -174,15 +174,6 @@ class SuspensionStiffness(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-class TireGeometry(BaseModel):
-    """Tire alignment geometry."""
-
-    carrossage: float = Field(..., description="Camber angle in degrees")
-    pincement: float = Field(..., description="Toe angle in degrees")
-
-    model_config = {"extra": "forbid"}
-
-
 class TireGripModel(BaseModel):
     """Tire grip model parameters."""
 
@@ -197,7 +188,6 @@ class SuspensionTiresSchema(BaseModel):
 
     type_suspension: str = Field(..., description="Suspension type description")
     raideur_suspension: SuspensionStiffness
-    geometrie_pneus: TireGeometry
     modele_pneu_adherence: TireGripModel
     rayon_roue: Annotated[
         float, Field(gt=0, description="Rolling radius of the driven tyres in meters")
