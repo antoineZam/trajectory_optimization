@@ -395,9 +395,10 @@ def test_reset_invalidates_the_track_state_cache(env: RacingEnv):
 
     env.reset(seed=1)
     fresh = env._cached_track_state
+    assert fresh is not None
     assert fresh is not stale, "the cache survived reset()"
     np.testing.assert_allclose(
-        fresh["position"], [env.state.x, env.state.y], atol=1e-9
+        fresh["position"], np.array([env.state.x, env.state.y]), atol=1e-9
     )
 
 
@@ -426,7 +427,7 @@ def test_local_index_search_agrees_with_the_global_one(env: RacingEnv):
     # A driven episode: consecutive positions, which is the fast path.
     for _ in range(300):
         env.step(np.array([0.8, 0.0, 0.15], dtype=np.float32))
-        assert_closest([env.state.x, env.state.y])
+        assert_closest(np.array([env.state.x, env.state.y]))
 
     # Teleports the window cannot cover: the seam, the far side of the track,
     # the middle of the infield (a point whose distance to a closed centerline

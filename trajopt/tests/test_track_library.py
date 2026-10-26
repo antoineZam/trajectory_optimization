@@ -75,6 +75,7 @@ def test_the_drivable_surface_is_a_valid_annulus(name: str, built_tracks: dict[s
     track = built_tracks[name]
     polygon = track._track_polygon
 
+    assert polygon is not None
     assert polygon.is_valid, f"{name} produces an invalid track polygon"
     assert len(polygon.interiors) == 1
 

@@ -8,6 +8,7 @@ them fails the suite until the marker is removed (Phase 3).
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -29,8 +30,10 @@ GRAVITY = 9.81
 DT = 0.05
 
 
-def _state(vx: float = 25.0, **kwargs) -> VehicleState:
-    defaults = dict(x=0.0, y=0.0, yaw=0.0, vx=vx, vy=0.0, yaw_rate=0.0, gear=4, rpm=4000.0)
+def _state(vx: float = 25.0, **kwargs: Any) -> VehicleState:
+    defaults: dict[str, Any] = dict(
+        x=0.0, y=0.0, yaw=0.0, vx=vx, vy=0.0, yaw_rate=0.0, gear=4, rpm=4000.0
+    )
     defaults.update(kwargs)
     return VehicleState(**defaults)
 
@@ -98,8 +101,8 @@ def test_steering_cannot_feed_energy_into_a_car_rolling_backwards(
     slide: 20 m/s backwards with 0.3 rad of lock gained 2.5% of kinetic energy.
     """
     def kinetic_energy(s: VehicleState) -> float:
-        return 0.5 * (vehicle_spec.mass * (s.vx**2 + s.vy**2)
-                      + vehicle_spec.moi[2] * s.yaw_rate**2)
+        return float(0.5 * (vehicle_spec.mass * (s.vx**2 + s.vy**2)
+                            + vehicle_spec.moi[2] * s.yaw_rate**2))
 
     state = _state(vx=-20.0)
     initial = kinetic_energy(state)
@@ -155,7 +158,7 @@ def test_where_the_mass_sits_does_not_skew_the_balance(
             throttle = float(np.clip(0.5 * (10.0 - state.vx), 0.0, 1.0))
             state = step_dynamics(spec, state, DT, throttle, 0.0, steer)
         speed = float(np.hypot(state.vx, state.vy))
-        return state.yaw_rate / (speed / spec.wheelbase * np.tan(steer))
+        return float(state.yaw_rate / (speed / spec.wheelbase * np.tan(steer)))
 
     car = replace(vehicle_spec, Cz_front=0.0, Cz_rear=0.0, alpha_muFz=-0.3)
     balanced = yaw_ratio(replace(car, mass_split_front=0.5))
@@ -388,7 +391,7 @@ def test_the_end_stiffer_in_roll_loses_its_grip_first(vehicle_spec: VehicleSpec)
             throttle = float(np.clip(0.5 * (25.0 - state.vx), 0.0, 1.0))
             state = step_dynamics(spec, state, DT, throttle, 0.0, steer)
         speed = float(np.hypot(state.vx, state.vy))
-        return state.yaw_rate / (speed / spec.wheelbase * np.tan(steer))
+        return float(state.yaw_rate / (speed / spec.wheelbase * np.tan(steer)))
 
     stiff_rear, even, stiff_front = (yaw_ratio(share) for share in (0.3, 0.5, 0.7))
 
