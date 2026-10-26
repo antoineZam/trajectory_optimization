@@ -242,12 +242,19 @@ l'enveloppe qu'à trois conditions :
 
 ```
 trajopt/
-├── configs/        # Fichiers de configuration
-├── data/           # Données (tracks, trajectoires)
-├── envs/           # Environnements Gymnasium
-├── models/         # Modèles de prédiction
+├── conf/           # Configuration Hydra : chemins, véhicule, environnement, entraînement
+├── configs/        # Exemple de spécification véhicule en JSON et son schéma
+├── controllers/    # Pure-pursuit de référence, test de validité de l'environnement
+├── data/           # Circuits générés, trajectoires exportées, modèle entraîné
+├── envs/           # Environnement Gymnasium
+├── models/         # Modèle de prédiction (ébauche)
 ├── physics/        # Moteur physique
-├── rl/             # Algorithmes RL
-├── telemetry/      # Logs et métriques
-└── utils/          # Utilitaires (dont track_library.py : les circuits)
+├── rl/             # Entraînement PPO et export des tours
+├── tests/          # Tests pytest
+├── utils/          # Circuits (track_library.py), géométrie, télémétrie, journaux
+├── main.py         # Point d'entrée Hydra : mode=optimize ou mode=simulate
+└── schemas.py      # Validation Pydantic des circuits et du véhicule
 ```
+
+Chaque lancement écrit son répertoire Hydra dans `outputs/`, ses courbes dans
+`tb_logs/` et la télémétrie de l'export dans `telemetry/` ; aucun n'est versionné.
