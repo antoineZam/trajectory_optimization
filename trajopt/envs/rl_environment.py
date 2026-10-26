@@ -313,7 +313,7 @@ class RacingEnv(gym.Env):
 
             # Track Position (5D)
             -2.0,   # lateral_offset_normalized (can exceed track width)
-            -1.0,   # heading_error_normalized [-1, 1] (cos of angle)
+            -1.0,   # heading_error_normalized [-1, 1] (angle / pi)
             0.0,    # track_progress [0, 1]
             0.0,    # left_boundary_distance_normalized [0, inf)
             0.0,    # right_boundary_distance_normalized [0, inf)
@@ -456,9 +456,8 @@ class RacingEnv(gym.Env):
         # Track heading
         track_heading = math.atan2(ty, tx)
 
-        # Compute signed lateral offset (positive = right, negative = left)
-        # 2D cross product (right-hand rule). np.cross on 2-vectors is
-        # deprecated in NumPy 2.0 and is also ~20x slower than the scalar form.
+        # Signed lateral offset: the 2D cross product of the tangent with the
+        # vector to the vehicle, positive to the LEFT of the direction of travel.
         signed_offset = tx * (py - cy) - ty * (px - cx)
 
         return {
@@ -468,7 +467,7 @@ class RacingEnv(gym.Env):
             "center_dist": center_dist,
             "track_progress": track_progress,
             "tangent": np.array([tx, ty]),
-            "normal": np.array([-ty, tx]),
+            "normal": np.array([-ty, tx]),  # pointing left
             "track_heading": track_heading,
             "signed_offset": signed_offset,
         }
@@ -593,11 +592,11 @@ class RacingEnv(gym.Env):
         # =====================================================================
 
         # Lateral offset normalized by half track width
-        # -1 = left edge, 0 = center, +1 = right edge
+        # +1 = left edge, 0 = center, -1 = right edge
         half_width = self.track.width / 2.0
         lateral_offset_normalized = _clip(track_state["signed_offset"] / half_width, 2.0)
 
-        # Heading error (as cosine: 1 = aligned, -1 = opposite direction)
+        # Heading error, as an angle: 0 = aligned, +/-1 = opposite direction
         heading_diff = s.yaw - track_state["track_heading"]
         heading_diff = math.atan2(math.sin(heading_diff), math.cos(heading_diff))
         heading_error_normalized = heading_diff / math.pi  # [−1, 1]
