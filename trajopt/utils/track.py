@@ -228,14 +228,18 @@ class Track:
         makes this a substitute for `is_point_inside_track` at a fraction of
         its cost -- four polygon tests were a third of an environment step.
 
-        Only the segments within `reach` metres of `near` are searched, which
-        is also what keeps the answer local: where a circuit doubles back, a
-        point can be nearer another stretch of track than the one it is on.
+        Each point walks downhill from `near` to its nearest sample, at most
+        `reach` metres either way, and is measured against the two segments
+        that meet there. Within the band that walk cannot stall short of the
+        nearest sample, as the track is narrower than its tightest corner is
+        wide; it is also what keeps the answer local: where a circuit doubles
+        back, a point can be nearer another stretch of track than the one it
+        is on.
 
         Args:
             points: Query positions, shape (P, 2).
             near: A centerline index close to the points.
-            reach: Arc length searched either side of `near`, in metres.
+            reach: Furthest the walk goes either side of `near`, in metres.
 
         Returns:
             Distances in metres, shape (P,).
@@ -243,17 +247,22 @@ class Track:
         xs, ys = self.centerline_xy
         n = len(xs)
         span = math.ceil(reach / self.arc_step)
-        window = [(near + k) % n for k in range(-span, span + 2)]
-        segments = [
-            (xs[i], ys[i], xs[j] - xs[i], ys[j] - ys[i])
-            for i, j in zip(window[:-1], window[1:], strict=True)
-        ]
 
         distances = np.empty(len(points))
         for k, (px, py) in enumerate(points.tolist()):
-            nearest = math.inf
-            for ax, ay, sx, sy in segments:
-                ox, oy = px - ax, py - ay
+            i = near
+            nearest = (xs[i] - px) ** 2 + (ys[i] - py) ** 2
+            for direction in (1, -1):
+                for _ in range(span):
+                    j = (i + direction) % n
+                    candidate = (xs[j] - px) ** 2 + (ys[j] - py) ** 2
+                    if candidate >= nearest:
+                        break
+                    i, nearest = j, candidate
+
+            for j in ((i - 1) % n, (i + 1) % n):
+                sx, sy = xs[j] - xs[i], ys[j] - ys[i]
+                ox, oy = px - xs[i], py - ys[i]
                 length_sq = sx * sx + sy * sy
                 along = (ox * sx + oy * sy) / length_sq if length_sq > 0.0 else 0.0
                 along = min(max(along, 0.0), 1.0)
