@@ -483,7 +483,9 @@ def test_rev_limiter_cuts_the_engine_not_the_speed(vehicle_spec: VehicleSpec):
     top_gear = len(vehicle_spec.gear_ratios)
     speed = get_max_speed_for_gear(vehicle_spec, top_gear) + 1.0
     drag, _ = aero_forces(vehicle_spec, speed)
-    coasting = speed - drag / vehicle_spec.mass * DT
+    # Drag alone is dv/dt = -k v^2, which takes v to v / (1 + k v t)
+    k = drag / (vehicle_spec.mass * speed**2)
+    coasting = speed / (1.0 + k * speed * DT)
 
     for gear in (1, top_gear):  # far past the limiter, and just past it
         for throttle in (0.0, 1.0):

@@ -109,11 +109,22 @@ BRAKE_DEADBAND_MPS = 0.1
 # How fast the usable turn radius grows with speed, per m/s.
 STEERING_RADIUS_GAIN = 0.05
 
+# Slip angle at which a tyre reaches its peak force, ~7 deg (typical racing
+# tyre); the force is linear in slip up to it.
+ALPHA_PEAK = 0.12  # rad
+
 # Safety clamp bounds. Reaching any of these means the simulation left the
 # regime the tire model describes; see CLAMP_EVENTS.
 MAX_LATERAL_VELOCITY_MPS = 50.0
 MAX_YAW_RATE_RADS = 20.0
 MAX_POSITION_M = 1e6
+
+# Longest step the integrator takes (s); a longer one is split into sub-steps
+# under the same commands. The tyres are stiff -- ~100 kN/rad an axle -- and
+# the lateral mode they set is fast at low speed, so explicit Euler at the
+# 50 ms control step was unstable below ~4 m/s and rang from one step to the
+# next up to ~8 m/s.
+PHYSICS_DT = 0.005
 
 # How long the body takes to pitch and roll onto a new acceleration, est. A
 # GT3's sprung mass rides at ~3 Hz with ~0.7 damping, a response of 50-70 ms.
@@ -372,187 +383,33 @@ def get_max_steering_angle(spec: VehicleSpec, speed: float) -> float:
 
 def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
                 throttle: float, brake: float, steer: float) -> VehicleState:
+    """Advance the car by `dt` with the commands held over the step.
+
+    The integration runs in sub-steps of at most PHYSICS_DT, so `dt` is the
+    control period and not the integrator's: the dynamics are the same at
+    any control rate. The gearbox shifts once per call, at its end.
+
+    Args:
+        spec: Vehicle specification.
+        s: State at the start of the step.
+        dt: Step length (s).
+        throttle: Throttle demand, clamped to [0, 1].
+        brake: Brake demand, clamped to [0, 1].
+        steer: Steering angle demand (rad), clamped to the speed limit.
+
+    Returns:
+        The state after `dt`, or `s` unchanged if the integration diverged.
+    """
     # Clamp inputs. Everything below runs on Python floats and the math
     # module: on scalars, numpy's per-call dispatch was most of a step's cost.
     throttle = min(max(float(throttle), 0.0), 1.0)
     brake = min(max(float(brake), 0.0), 1.0)
+    steer = float(steer)
 
-    # Calculate current speed for steering limitations
-    v = math.hypot(s.vx, s.vy)
-
-    # Apply realistic speed-dependent steering limitations
-    max_steer_angle = get_max_steering_angle(spec, v)
-    steer = min(max(float(steer), -max_steer_angle), max_steer_angle)
-
-    # Physics debug disabled - using telemetry system for comprehensive monitoring
-    # (Debug code removed to reduce console noise)
-
-    # Aéro
-    drag, downforce = aero_forces(spec, v)
-
-    # Répartition verticale (statique + aéro).
-    # Downforce follows the aero balance, not a 50/50 split: the spec carries
-    # Cz_front -1.2 and Cz_rear -1.8, i.e. a 40/60 rear-biased balance that
-    # was being ignored. At 60 m/s the downforce is 93% of the car's weight,
-    # so splitting it evenly moved ~2 kN of grip to the wrong axle and made
-    # the car understeer less at speed than the spec describes.
-    aero_front_share = abs(spec.Cz_front) / max(
-        abs(spec.Cz_front) + abs(spec.Cz_rear), 1e-9
+    substeps = max(1, math.ceil(dt / PHYSICS_DT - 1e-9))
+    x, y, yaw, vx, vy, yaw_rate, rpm, body_ax, body_ay = _integrate(
+        spec, s, dt / substeps, substeps, throttle, brake, steer
     )
-    # Longitudinal load transfer: the CG sits above the ground, so braking
-    # pitches m * a * h / L onto the front axle and drive onto the rear. It
-    # follows the acceleration the body has pitched to, which lags the actual
-    # one by CHASSIS_RESPONSE_S.
-    cg_height = float(spec.cg[2])
-    load_transfer = spec.mass * s.ax * cg_height / spec.wheelbase
-    static_front = spec.mass * 9.81 * spec.mass_split_front
-    static_rear = spec.mass * 9.81 - static_front
-    Fz_front = static_front + downforce * aero_front_share - load_transfer
-    Fz_rear = static_rear + downforce * (1.0 - aero_front_share) + load_transfer
-
-    # Lateral load transfer: cornering rolls m * ay * h / t onto the outside
-    # tyres. With the roll axis on the ground it all goes through the springs,
-    # so each axle takes its share of the roll stiffness, k * t^2 / 2 on a
-    # common track. Like the pitch, it follows the acceleration the body has
-    # rolled to.
-    roll_front_share = spec.k_spring_front / (spec.k_spring_front + spec.k_spring_rear)
-    lateral_transfer = spec.mass * s.ay * cg_height / spec.track_width
-
-    # Capacité de friction. Each axle's tyres are sized for its static load --
-    # a GT3 runs wider rears -- so load sensitivity is measured from there.
-    # Measured from the mean axle load, it docked the heavier axle grip for
-    # its static load alone and skewed the balance towards that end.
-    Fy_max_front = axle_grip(
-        spec, Fz_front, static_front, lateral_transfer * roll_front_share
-    )
-    Fy_max_rear = axle_grip(
-        spec, Fz_rear, static_rear, lateral_transfer * (1.0 - roll_front_share)
-    )
-
-    # Propulsion : estimate wheel speed from gear
-    gear = min(max(int(s.gear), 1), len(spec.gear_ratios))
-    ratio = float(spec.gear_ratios[gear-1]) * spec.final_drive
-    wheel_omega = (s.vx / spec.wheel_radius) if v>0.1 else 0.0
-    est_rpm = wheel_omega * ratio * 9.5493 # rad/s -> RPM
-    rpm = min(max(est_rpm, 800.0), spec.rpm_limiter)
-    # The limiter cuts the engine, not the road speed: it used to rescale the
-    # velocity to 105% of the gear's limit (and 88 m/s overall), which
-    # destroyed kinetic energy while the engine kept its full torque.
-    on_limiter = est_rpm >= spec.rpm_limiter
-    eng_torque = 0.0 if on_limiter else _interp(
-        rpm, spec.torque_curve[:, 0].tolist(), spec.torque_curve[:, 1].tolist()
-    ) * throttle
-    wheel_torque = eng_torque * ratio * spec.driveline_eff
-    Fx_driven = wheel_torque / spec.wheel_radius
-
-    # Freinage. Brakes dissipate energy, so the force always OPPOSES motion --
-    # it was previously subtracted unconditionally, which made braking at low
-    # speed push the car backwards (measured: braking from 60 m/s drove vx to
-    # 0.34 m/s and then through zero into reverse).
-    brake_torque = brake * spec.brake_torque_max
-    Fx_brake_capacity = brake_torque / spec.wheel_radius
-
-    # Cap the brake impulse at what brings the car exactly to rest over this
-    # step. Without it a deadband alone cannot help: full brakes give 18.8
-    # m/s^2, so a 50 ms step jumps straight from +0.5 to -0.44 m/s and steps
-    # over any deadband narrow enough to be meaningful.
-    Fx_brake_capacity = min(Fx_brake_capacity, abs(s.vx) * spec.mass / dt)
-
-    if abs(s.vx) > BRAKE_DEADBAND_MPS:
-        Fx_brake = -math.copysign(Fx_brake_capacity, s.vx)
-    else:
-        # At a standstill the brake can hold the car against the driveline,
-        # but not accelerate it in either direction.
-        Fx_brake = -min(max(Fx_driven, -Fx_brake_capacity), Fx_brake_capacity)
-
-
-    # CG-to-axle distances from wheelbase and mass split
-    lf = spec.wheelbase * (1.0 - spec.mass_split_front)  # CG to front axle
-    lr = spec.wheelbase * spec.mass_split_front           # CG to rear axle
-
-    # Tire slip angles (bicycle model), standard SAE convention:
-    #   alpha = atan(v_lat_at_axle / v_long) - steer
-    # so that a positive slip angle produces a NEGATIVE lateral force
-    # (Fy = -Ca * alpha) and the yaw mode is damped.
-    #
-    # These were previously written with the opposite sign on both axles, which
-    # negates Fy_front and Fy_rear while leaving the kinematic coupling terms
-    # (-vx*yaw_rate in ay) untouched. That flips the sign of the yaw damping
-    # coefficient and makes the yaw mode exponentially DIVERGENT: with zero
-    # steering, a 0.01 rad/s perturbation doubled every ~73 ms and ran into the
-    # +/-20 rad/s safety clamp. The vehicle was not controllable by any policy.
-    #
-    # Rolling backwards, the steered wheel turns the other way relative to its
-    # travel, so steering enters with the sign of vx. With a fixed sign the
-    # front tyre pushed along its own slide and fed energy into the car.
-    vx_safe = max(abs(s.vx), 1.0)
-    travel = math.copysign(1.0, s.vx)  # +1 forwards, -1 backwards
-    alpha_f = math.atan2(s.vy + lf * s.yaw_rate, vx_safe) - travel * steer
-    alpha_r = math.atan2(s.vy - lr * s.yaw_rate, vx_safe)
-
-    # Linear cornering stiffness with saturation at Fy_max.
-    # Peak grip reached at ~7 deg slip angle (typical racing tire).
-    ALPHA_PEAK = 0.12  # rad
-    Ca_f = Fy_max_front / ALPHA_PEAK
-    Ca_r = Fy_max_rear / ALPHA_PEAK
-    Fy_front = min(max(-Ca_f * alpha_f, -Fy_max_front), Fy_max_front)
-    Fy_rear = min(max(-Ca_r * alpha_r, -Fy_max_rear), Fy_max_rear)
-
-    # --- Friction circle -----------------------------------------------------
-    # A tire has ONE grip budget shared between longitudinal and lateral force:
-    # sqrt(Fx^2 + Fy^2) <= mu * Fz. Fx and Fy were computed independently, so
-    # the model could brake at 2.02 g on a mu of 1.6 while simultaneously
-    # generating full cornering force. Every property of a racing line --
-    # braking in a straight line, the apex, progressive reacceleration --
-    # follows from this constraint, so without it the optimal policy for this
-    # simulator was "full throttle everywhere while steering", which has
-    # nothing to do with driving.
-    #
-    # Longitudinal force is split per axle: brakes by their designed bias,
-    # drive torque by the drivetrain layout. The drive used to follow the mass
-    # distribution, which made every car a 53/47 four-wheel drive that put
-    # 1.0 g on the road from a standstill; a rear-wheel-drive car has only the
-    # rear axle's grip to accelerate with. Aerodynamic drag acts on the body,
-    # not through the contact patch, so it does not consume tire grip.
-    Fx_front = Fx_driven * spec.drive_split_front + Fx_brake * spec.brake_split_front
-    Fx_rear = (
-        Fx_driven * (1.0 - spec.drive_split_front)
-        + Fx_brake * (1.0 - spec.brake_split_front)
-    )
-
-    # ABS and traction control, which every GT3 carries, hold each axle's
-    # longitudinal demand within its grip, mu * Fz. Without them a locked or
-    # spinning wheel swamped the friction circle and took the cornering force
-    # with it: full brakes at 15 m/s cost a third of the steering response.
-    Fx_front = min(max(Fx_front, -Fy_max_front), Fy_max_front)
-    Fx_rear = min(max(Fx_rear, -Fy_max_rear), Fy_max_rear)
-
-    Fx_front, Fy_front = _apply_friction_circle(Fx_front, Fy_front, Fy_max_front)
-    Fx_rear, Fy_rear = _apply_friction_circle(Fx_rear, Fy_rear, Fy_max_rear)
-
-    direction = (s.vx > 0.0) - (s.vx < 0.0)  # sign of vx, 0 at rest
-    Fx_long = Fx_front + Fx_rear - direction * drag
-
-    # Equations of motion (planar bicycle model)
-    sin_steer, cos_steer = math.sin(steer), math.cos(steer)
-    ax = (Fx_long - Fy_front * sin_steer) / spec.mass
-    ay = (Fy_front * cos_steer + Fy_rear) / spec.mass
-    yaw_acc = (lf * Fy_front * cos_steer - lr * Fy_rear) / max(float(spec.moi[2]), 1e-3)
-
-    # Semi-implicit Euler: update velocities first, then positions with new velocities.
-    # The body frame turns over the step, and the velocity is rotated into it
-    # exactly. Integrating the vy*r and -vx*r coupling explicitly, as this used
-    # to, grew the speed by sqrt(1 + (r*dt)^2) every step: a car spinning at
-    # 8 rad/s coasted from 40 m/s up to 56 m/s.
-    yaw_rate = s.yaw_rate + dt * yaw_acc
-    turn = dt * yaw_rate
-    vx, vy = s.vx + dt * ax, s.vy + dt * ay
-    cos_turn, sin_turn = math.cos(turn), math.sin(turn)
-    vx, vy = vx * cos_turn + vy * sin_turn, vy * cos_turn - vx * sin_turn
-    yaw = s.yaw + turn
-    cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
-    x = s.x + dt * (vx * cos_yaw - vy * sin_yaw)
-    y = s.y + dt * (vx * sin_yaw + vy * cos_yaw)
 
     # Auto gearbox. It used to shift down only below 2000 rpm, so the car left
     # a slow corner in a gear far too long: braking from 80 to 19 m/s ended in
@@ -581,17 +438,225 @@ def step_dynamics(spec: VehicleSpec, s: VehicleState, dt: float,
     rpm = min(max(rpm, 500.0), spec.rpm_limiter * 1.1)
 
     # NaN/inf guard: return previous state unchanged instead of teleporting
-    if not all(map(math.isfinite, (x, y, vx, vy, yaw, yaw_rate, rpm))):
+    if not all(map(math.isfinite, (x, y, vx, vy, yaw, yaw_rate, rpm, body_ax, body_ay))):
         CLAMP_EVENTS["non_finite"] += 1
         return s
 
-    # The body settles exponentially onto the step's acceleration, which keeps
-    # the lag the same whatever the step length.
-    settle = 1.0 - math.exp(-dt / CHASSIS_RESPONSE_S)
-    body_ax = s.ax + (ax - s.ax) * settle
-    body_ay = s.ay + (ay - s.ay) * settle
-
     return VehicleState(x, y, yaw, vx, vy, yaw_rate, new_gear, rpm, body_ax, body_ay)
+
+
+def _integrate(
+    spec: VehicleSpec, s: VehicleState, dt: float, substeps: int,
+    throttle: float, brake: float, steer: float,
+) -> tuple[float, float, float, float, float, float, float, float, float]:
+    """Integrate `substeps` sub-steps of `dt` from `s`, in the gear `s` is in.
+
+    The pedals are taken as already clamped to [0, 1]. Everything that does
+    not change within a step -- the car's constants, the commands and the
+    steering limit -- is worked out once, ahead of the sub-steps.
+
+    Returns:
+        x, y, yaw, vx, vy, yaw_rate, rpm, and the body's ax and ay, unclamped.
+    """
+    mass = spec.mass
+    yaw_inertia = max(float(spec.moi[2]), 1e-3)
+
+    # Apply realistic speed-dependent steering limitations. The limit is the
+    # steering system's, on the demand held over the step, so it is taken at
+    # the speed the step starts from.
+    max_steer_angle = get_max_steering_angle(spec, math.hypot(s.vx, s.vy))
+    steer = min(max(steer, -max_steer_angle), max_steer_angle)
+    sin_steer, cos_steer = math.sin(steer), math.cos(steer)
+
+    # Aéro: both forces grow with v^2.
+    drag_per_v2, downforce_per_v2 = aero_forces(spec, 1.0)
+
+    # Répartition verticale (statique + aéro).
+    # Downforce follows the aero balance, not a 50/50 split: the spec carries
+    # Cz_front -1.2 and Cz_rear -1.8, i.e. a 40/60 rear-biased balance that
+    # was being ignored. At 60 m/s the downforce is 93% of the car's weight,
+    # so splitting it evenly moved ~2 kN of grip to the wrong axle and made
+    # the car understeer less at speed than the spec describes.
+    aero_front_share = abs(spec.Cz_front) / max(
+        abs(spec.Cz_front) + abs(spec.Cz_rear), 1e-9
+    )
+    static_front = mass * 9.81 * spec.mass_split_front
+    static_rear = mass * 9.81 - static_front
+
+    # Longitudinal load transfer: the CG sits above the ground, so braking
+    # pitches m * a * h / L onto the front axle and drive onto the rear. It
+    # follows the acceleration the body has pitched to, which lags the actual
+    # one by CHASSIS_RESPONSE_S.
+    cg_height = float(spec.cg[2])
+    pitch_per_ax = mass * cg_height / spec.wheelbase
+
+    # Lateral load transfer: cornering rolls m * ay * h / t onto the outside
+    # tyres. With the roll axis on the ground it all goes through the springs,
+    # so each axle takes its share of the roll stiffness, k * t^2 / 2 on a
+    # common track. Like the pitch, it follows the acceleration the body has
+    # rolled to.
+    roll_front_share = spec.k_spring_front / (spec.k_spring_front + spec.k_spring_rear)
+    roll_per_ay = mass * cg_height / spec.track_width
+
+    # Propulsion : the gear is held over the step
+    gear = min(max(int(s.gear), 1), len(spec.gear_ratios))
+    ratio = float(spec.gear_ratios[gear-1]) * spec.final_drive
+    drive_per_torque = ratio * spec.driveline_eff / spec.wheel_radius
+    curve_rpm = spec.torque_curve[:, 0].tolist()
+    curve_torque = spec.torque_curve[:, 1].tolist()
+
+    # Freinage. Brakes dissipate energy, so the force always OPPOSES motion --
+    # it was previously subtracted unconditionally, which made braking at low
+    # speed push the car backwards (measured: braking from 60 m/s drove vx to
+    # 0.34 m/s and then through zero into reverse).
+    brake_force = brake * spec.brake_torque_max / spec.wheel_radius
+
+    # CG-to-axle distances from wheelbase and mass split
+    lf = spec.wheelbase * (1.0 - spec.mass_split_front)  # CG to front axle
+    lr = spec.wheelbase * spec.mass_split_front           # CG to rear axle
+
+    # The body settles exponentially onto each sub-step's acceleration, which
+    # keeps the lag the same whatever the step length.
+    settle = 1.0 - math.exp(-dt / CHASSIS_RESPONSE_S)
+
+    x, y, yaw, vx, vy, yaw_rate = s.x, s.y, s.yaw, s.vx, s.vy, s.yaw_rate
+    body_ax, body_ay, rpm = s.ax, s.ay, s.rpm
+    for _ in range(substeps):
+        v = math.hypot(vx, vy)
+        drag = drag_per_v2 * v * v
+        downforce = downforce_per_v2 * v * v
+
+        load_transfer = pitch_per_ax * body_ax
+        Fz_front = static_front + downforce * aero_front_share - load_transfer
+        Fz_rear = static_rear + downforce * (1.0 - aero_front_share) + load_transfer
+        lateral_transfer = roll_per_ay * body_ay
+
+        # Capacité de friction. Each axle's tyres are sized for its static
+        # load -- a GT3 runs wider rears -- so load sensitivity is measured
+        # from there. Measured from the mean axle load, it docked the heavier
+        # axle grip for its static load alone and skewed the balance towards
+        # that end.
+        Fy_max_front = axle_grip(
+            spec, Fz_front, static_front, lateral_transfer * roll_front_share
+        )
+        Fy_max_rear = axle_grip(
+            spec, Fz_rear, static_rear, lateral_transfer * (1.0 - roll_front_share)
+        )
+
+        # Propulsion : estimate wheel speed from gear
+        wheel_omega = (vx / spec.wheel_radius) if v>0.1 else 0.0
+        est_rpm = wheel_omega * ratio * 9.5493 # rad/s -> RPM
+        rpm = min(max(est_rpm, 800.0), spec.rpm_limiter)
+        # The limiter cuts the engine, not the road speed: it used to rescale
+        # the velocity to 105% of the gear's limit (and 88 m/s overall), which
+        # destroyed kinetic energy while the engine kept its full torque.
+        on_limiter = est_rpm >= spec.rpm_limiter
+        eng_torque = 0.0 if on_limiter else _interp(rpm, curve_rpm, curve_torque) * throttle
+        Fx_driven = eng_torque * drive_per_torque
+
+        # Cap the brake impulse at what brings the car exactly to rest over
+        # this sub-step. Without it a deadband alone cannot help: full brakes
+        # give 18.8 m/s^2, so a 50 ms step jumps straight from +0.5 to -0.44
+        # m/s and steps over any deadband narrow enough to be meaningful.
+        Fx_brake_capacity = min(brake_force, abs(vx) * mass / dt)
+
+        if abs(vx) > BRAKE_DEADBAND_MPS:
+            Fx_brake = -math.copysign(Fx_brake_capacity, vx)
+        else:
+            # At a standstill the brake can hold the car against the
+            # driveline, but not accelerate it in either direction.
+            Fx_brake = -min(max(Fx_driven, -Fx_brake_capacity), Fx_brake_capacity)
+
+        # Tire slip angles (bicycle model), standard SAE convention:
+        #   alpha = atan(v_lat_at_axle / v_long) - steer
+        # so that a positive slip angle produces a NEGATIVE lateral force
+        # (Fy = -Ca * alpha) and the yaw mode is damped.
+        #
+        # These were previously written with the opposite sign on both axles,
+        # which negates Fy_front and Fy_rear while leaving the kinematic
+        # coupling terms (-vx*yaw_rate in ay) untouched. That flips the sign
+        # of the yaw damping coefficient and makes the yaw mode exponentially
+        # DIVERGENT: with zero steering, a 0.01 rad/s perturbation doubled
+        # every ~73 ms and ran into the +/-20 rad/s safety clamp. The vehicle
+        # was not controllable by any policy.
+        #
+        # Rolling backwards, the steered wheel turns the other way relative to
+        # its travel, so steering enters with the sign of vx. With a fixed
+        # sign the front tyre pushed along its own slide and fed energy into
+        # the car.
+        vx_safe = max(abs(vx), 1.0)
+        travel = math.copysign(1.0, vx)  # +1 forwards, -1 backwards
+        alpha_f = math.atan2(vy + lf * yaw_rate, vx_safe) - travel * steer
+        alpha_r = math.atan2(vy - lr * yaw_rate, vx_safe)
+
+        # Linear cornering stiffness with saturation at Fy_max.
+        Ca_f = Fy_max_front / ALPHA_PEAK
+        Ca_r = Fy_max_rear / ALPHA_PEAK
+        Fy_front = min(max(-Ca_f * alpha_f, -Fy_max_front), Fy_max_front)
+        Fy_rear = min(max(-Ca_r * alpha_r, -Fy_max_rear), Fy_max_rear)
+
+        # --- Friction circle -------------------------------------------------
+        # A tire has ONE grip budget shared between longitudinal and lateral
+        # force: sqrt(Fx^2 + Fy^2) <= mu * Fz. Fx and Fy were computed
+        # independently, so the model could brake at 2.02 g on a mu of 1.6
+        # while simultaneously generating full cornering force. Every property
+        # of a racing line -- braking in a straight line, the apex,
+        # progressive reacceleration -- follows from this constraint, so
+        # without it the optimal policy for this simulator was "full throttle
+        # everywhere while steering", which has nothing to do with driving.
+        #
+        # Longitudinal force is split per axle: brakes by their designed bias,
+        # drive torque by the drivetrain layout. The drive used to follow the
+        # mass distribution, which made every car a 53/47 four-wheel drive
+        # that put 1.0 g on the road from a standstill; a rear-wheel-drive car
+        # has only the rear axle's grip to accelerate with. Aerodynamic drag
+        # acts on the body, not through the contact patch, so it does not
+        # consume tire grip.
+        Fx_front = Fx_driven * spec.drive_split_front + Fx_brake * spec.brake_split_front
+        Fx_rear = (
+            Fx_driven * (1.0 - spec.drive_split_front)
+            + Fx_brake * (1.0 - spec.brake_split_front)
+        )
+
+        # ABS and traction control, which every GT3 carries, hold each axle's
+        # longitudinal demand within its grip, mu * Fz. Without them a locked
+        # or spinning wheel swamped the friction circle and took the cornering
+        # force with it: full brakes at 15 m/s cost a third of the steering
+        # response.
+        Fx_front = min(max(Fx_front, -Fy_max_front), Fy_max_front)
+        Fx_rear = min(max(Fx_rear, -Fy_max_rear), Fy_max_rear)
+
+        Fx_front, Fy_front = _apply_friction_circle(Fx_front, Fy_front, Fy_max_front)
+        Fx_rear, Fy_rear = _apply_friction_circle(Fx_rear, Fy_rear, Fy_max_rear)
+
+        direction = 1.0 if vx > 0.0 else -1.0 if vx < 0.0 else 0.0  # 0 at rest
+        Fx_long = Fx_front + Fx_rear - direction * drag
+
+        # Equations of motion (planar bicycle model)
+        ax = (Fx_long - Fy_front * sin_steer) / mass
+        ay = (Fy_front * cos_steer + Fy_rear) / mass
+        yaw_acc = (lf * Fy_front * cos_steer - lr * Fy_rear) / yaw_inertia
+
+        # Semi-implicit Euler: update velocities first, then positions with
+        # new velocities. The body frame turns over the step, and the velocity
+        # is rotated into it exactly. Integrating the vy*r and -vx*r coupling
+        # explicitly, as this used to, grew the speed by sqrt(1 + (r*dt)^2)
+        # every step: a car spinning at 8 rad/s coasted from 40 m/s up to
+        # 56 m/s.
+        yaw_rate = yaw_rate + dt * yaw_acc
+        turn = dt * yaw_rate
+        vx, vy = vx + dt * ax, vy + dt * ay
+        cos_turn, sin_turn = math.cos(turn), math.sin(turn)
+        vx, vy = vx * cos_turn + vy * sin_turn, vy * cos_turn - vx * sin_turn
+        yaw = yaw + turn
+        cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+        x = x + dt * (vx * cos_yaw - vy * sin_yaw)
+        y = y + dt * (vx * sin_yaw + vy * cos_yaw)
+
+        body_ax += (ax - body_ax) * settle
+        body_ay += (ay - body_ay) * settle
+
+    return x, y, yaw, vx, vy, yaw_rate, rpm, body_ax, body_ay
 
 
 def get_gear_speed_info(spec: VehicleSpec) -> dict:
