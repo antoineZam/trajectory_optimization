@@ -333,6 +333,66 @@ def best_gear(spec: VehicleSpec, speed: float) -> int:
     return best
 
 
+def full_throttle_force(spec: VehicleSpec, speed: float) -> float:
+    """Drive force at the wheels, flat out in the best gear (N).
+
+    What the engine can put down before the tyres have their say, as
+    step_dynamics computes it: nothing past the limiter.
+
+    Args:
+        spec: Vehicle specification
+        speed: Longitudinal speed (m/s)
+
+    Returns:
+        The force, before traction control (N).
+    """
+    gear = best_gear(spec, speed)
+    ratio = float(spec.gear_ratios[gear - 1]) * spec.final_drive
+    rpm = max(speed, 0.0) / spec.wheel_radius * ratio * 9.5493  # rad/s -> RPM
+    if rpm >= spec.rpm_limiter:
+        return 0.0
+    torque = _interp(
+        max(rpm, 800.0), spec.torque_curve[:, 0].tolist(), spec.torque_curve[:, 1].tolist()
+    )
+    return torque * ratio * spec.driveline_eff / spec.wheel_radius
+
+
+def steady_axle_grips(
+    spec: VehicleSpec, speed: float, ax: float, ay: float
+) -> tuple[float, float]:
+    """Each axle's grip at a speed, the body settled onto `ax` and `ay`.
+
+    The load model step_dynamics integrates -- downforce on its balance,
+    pitch and roll transfer, load sensitivity per tyre -- without the
+    chassis lag, which is what a quasi-static lap simulation needs.
+
+    Args:
+        spec: Vehicle specification
+        speed: Speed (m/s)
+        ax: Longitudinal acceleration (m/s^2)
+        ay: Lateral acceleration (m/s^2)
+
+    Returns:
+        Front and rear grip, mu * Fz over each axle's two tyres (N).
+    """
+    _, downforce = aero_forces(spec, speed)
+    aero_front_share = abs(spec.Cz_front) / max(abs(spec.Cz_front) + abs(spec.Cz_rear), 1e-9)
+    static_front = spec.mass * 9.81 * spec.mass_split_front
+    static_rear = spec.mass * 9.81 - static_front
+    cg_height = float(spec.cg[2])
+
+    load_transfer = spec.mass * ax * cg_height / spec.wheelbase
+    Fz_front = static_front + downforce * aero_front_share - load_transfer
+    Fz_rear = static_rear + downforce * (1.0 - aero_front_share) + load_transfer
+
+    roll_front_share = spec.k_spring_front / (spec.k_spring_front + spec.k_spring_rear)
+    lateral_transfer = spec.mass * ay * cg_height / spec.track_width
+    return (
+        axle_grip(spec, Fz_front, static_front, lateral_transfer * roll_front_share),
+        axle_grip(spec, Fz_rear, static_rear, lateral_transfer * (1.0 - roll_front_share)),
+    )
+
+
 def get_gear_speed_limits(spec: VehicleSpec) -> np.ndarray:
     """
     Calculate speed limits for all gears.

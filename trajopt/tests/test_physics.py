@@ -20,9 +20,11 @@ from physics.physics_engine import (
     aero_forces,
     axle_grip,
     best_gear,
+    full_throttle_force,
     get_max_speed_for_gear,
     get_max_steering_angle,
     reset_clamp_events,
+    steady_axle_grips,
     step_dynamics,
     tire_mu,
 )
@@ -633,3 +635,31 @@ def test_gearbox_does_not_hunt(vehicle_spec: VehicleSpec):
             previous_gear = state.gear
 
         assert changes <= 4, f"{changes} gear changes in 20 s at {speed} m/s"
+
+
+@pytest.mark.parametrize("speed", [30.0, 50.0, 70.0])
+def test_full_throttle_force_is_what_the_engine_puts_down(
+    vehicle_spec: VehicleSpec, speed: float
+):
+    """The quasi-static helper must report the drive force step_dynamics applies.
+
+    These speeds are engine-limited, so the rear tyres take all of it.
+    """
+    substep = 0.005
+    state = _state(vx=speed, gear=best_gear(vehicle_spec, speed))
+    after = step_dynamics(vehicle_spec, state, substep, 1.0, 0.0, 0.0)
+    drag, _ = aero_forces(vehicle_spec, speed)
+    applied = (after.vx - speed) / substep * vehicle_spec.mass + drag
+
+    assert applied == pytest.approx(full_throttle_force(vehicle_spec, speed), rel=1e-3)
+
+
+def test_steady_axle_grips_at_rest_are_the_static_grips(vehicle_spec: VehicleSpec):
+    """No speed, no acceleration: each axle grips mu0 times its static load."""
+    front, rear = steady_axle_grips(vehicle_spec, 0.0, 0.0, 0.0)
+    weight = vehicle_spec.mass * GRAVITY
+
+    assert front == pytest.approx(vehicle_spec.mu0 * weight * vehicle_spec.mass_split_front)
+    assert rear == pytest.approx(vehicle_spec.mu0 * weight * (1.0 - vehicle_spec.mass_split_front))
+    braking_front, braking_rear = steady_axle_grips(vehicle_spec, 0.0, -10.0, 0.0)
+    assert braking_front > front and braking_rear < rear, "braking must load the front"
