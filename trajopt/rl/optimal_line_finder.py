@@ -17,8 +17,9 @@ import multiprocessing as mp
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import gymnasium as gym
 import numpy as np
 import torch.nn as nn
 from stable_baselines3 import PPO
@@ -29,7 +30,12 @@ from stable_baselines3.common.callbacks import (
 )
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.utils import set_random_seed
-from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import (
+    DummyVecEnv,
+    SubprocVecEnv,
+    VecEnv,
+    VecNormalize,
+)
 
 from envs.rl_environment import RacingEnv, RLConfig
 from physics.physics_engine import VehicleSpec, get_gear_speed_info
@@ -166,7 +172,7 @@ def make_env_factory(
     enable_telemetry: bool = False,
     env_cfg: dict | None = None,
     seed: int | None = None,
-) -> Callable[[], Monitor]:
+) -> Callable[[], gym.Env]:
     """Create a factory function for environment instantiation.
 
     This factory is picklable and can be used with SubprocVecEnv.
@@ -212,7 +218,7 @@ def create_vec_env(
     arc_step: float = DEFAULT_ARC_STEP,
     use_subproc: bool = True,
     env_cfg: dict | None = None,
-) -> tuple:
+) -> VecEnv:
     """Create a vectorized environment for parallel training.
 
     Every worker gets the whole track set rather than one track each: with
@@ -253,6 +259,7 @@ def create_vec_env(
     ]
 
     # Create vectorized environment
+    vec_env: VecEnv
     if use_subproc and n_envs > 1:
         # Use SubprocVecEnv for true parallel execution
         # start_method="spawn" is required on Windows
@@ -543,6 +550,7 @@ def _export_best_lap(
 
     # Normalise observations with the training statistics; rewards are not
     # normalised for evaluation.
+    eval_env: VecEnv
     if obs_rms is not None:
         eval_env = VecNormalize(
             raw_eval_env, norm_obs=True, norm_reward=False, clip_obs=clip_obs
@@ -553,14 +561,15 @@ def _export_best_lap(
         eval_env = raw_eval_env
 
     # envs[0] is a Monitor wrapper; .unwrapped reaches the RacingEnv.
-    venv = eval_env.venv if isinstance(eval_env, VecNormalize) else eval_env
-    racing_env: RacingEnv = venv.envs[0].unwrapped
+    racing_env = raw_eval_env.envs[0].unwrapped
+    assert isinstance(racing_env, RacingEnv)
 
     best_trajectory = None
     best_score = None
 
     for attempt in range(attempts):
-        obs = eval_env.reset()
+        # The observation space is a Box, so the vec env yields plain arrays.
+        obs = cast(np.ndarray, eval_env.reset())
         xs, ys, vs = [], [], []
 
         def _record() -> None:
@@ -573,7 +582,8 @@ def _export_best_lap(
 
         while True:
             action, _ = model.predict(obs, deterministic=True)
-            obs, reward, dones, infos = eval_env.step(action)
+            step_obs, reward, dones, infos = eval_env.step(action)
+            obs = cast(np.ndarray, step_obs)
 
             if dones[0]:
                 # DummyVecEnv auto-resets on done, so by the time control
