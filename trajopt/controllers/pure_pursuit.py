@@ -126,7 +126,8 @@ class PurePursuitController:
             state: Current vehicle state.
 
         Returns:
-            Action array `[throttle, brake, steer_command]` matching
+            Action array `[pedal, steer_command]`, throttle as a positive pedal
+            and brake as a negative one, matching
             `RacingEnv.action_space`.
         """
         centerline = self.track.interpolated_centerline
@@ -176,7 +177,7 @@ class PurePursuitController:
             throttle = 0.0
             brake = 0.0
 
-        return np.array([throttle, brake, steer_command], dtype=np.float32)
+        return np.array([throttle - brake, steer_command], dtype=np.float32)
 
 
 def drive(

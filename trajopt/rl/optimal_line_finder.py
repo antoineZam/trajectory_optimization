@@ -773,7 +773,7 @@ def _print_training_info(
     print("  Lookahead (8D): 4 points ahead (distance, angle)")
     print(f"  Curvature Ahead ({RacingEnv.CURVATURE_DIM}D): mean curvature of the stretches "
           f"to {RacingEnv.CURVATURE_BINS_M[-1]:.0f} m")
-    print("  Control Context (3D): prev throttle, brake, steer")
+    print("  Control Context (2D): prev pedal, steer")
 
     # Vectorization
     print("\nVECTORIZED TRAINING:")

@@ -4,17 +4,16 @@ Racing Environment for Trajectory Optimization using Reinforcement Learning.
 This environment implements a racing simulation where an RL agent learns to
 drive a vehicle around a track as fast as possible while staying within boundaries.
 
-Observation Space (32D):
+Observation Space (31D):
     - Vehicle Dynamics (5D): speed, lateral velocity, yaw rate, slip angle, steering
     - Track Position (4D): lateral offset, heading error, boundary distances
     - Lookahead (8D): 4 points ahead in vehicle-relative polar coordinates
     - Curvature Ahead (12D): the centerline's mean curvature over 12 stretches
       reaching 250 m ahead
-    - Control Context (3D): previous throttle, brake, steer
+    - Control Context (2D): previous pedal, steer
 
-Action Space (3D):
-    - Throttle: [0, 1]
-    - Brake: [0, 1]
+Action Space (2D):
+    - Pedal: [-1, 1], throttle above zero and brake below
     - Steering command: [-1, 1] (maps to physical steering angle)
 """
 from __future__ import annotations
@@ -179,11 +178,11 @@ class RacingEnv(gym.Env):
     # Curvature is observed as curvature x this radius: the tightest corner
     # of the library, a 10 m hairpin, reads 1.
     CURVATURE_SCALE_M = 10.0
-    CONTROL_CONTEXT_DIM = 3
+    CONTROL_CONTEXT_DIM = 2
     OBS_DIM = (
         VEHICLE_DYNAMICS_DIM + TRACK_POSITION_DIM + LOOKAHEAD_DIM + CURVATURE_DIM
         + CONTROL_CONTEXT_DIM
-    )  # 32
+    )  # 31
 
     # Number of lookahead points
     NUM_LOOKAHEAD_POINTS = 4
@@ -245,10 +244,15 @@ class RacingEnv(gym.Env):
         # All observations are normalized to roughly [-1, 1] or [0, 1]
         self.observation_space = self._create_observation_space()
 
-        # Action space: [throttle, brake, steer_command]
+        # Action space: [pedal, steer_command]. One pedal axis, throttle above
+        # zero and brake below, rather than one axis each: with two, a
+        # Gaussian policy pressed both at once, and since a clipped Gaussian's
+        # mean is not its clipped mean, the deterministic policy the export
+        # drives was not the one trained -- it never braked where the noisy
+        # one braked one step in ten, and went off where that one lapped.
         self.action_space = spaces.Box(
-            low=np.array([0.0, 0.0, -1.0], dtype=np.float32),
-            high=np.array([1.0, 1.0, 1.0], dtype=np.float32),
+            low=np.array([-1.0, -1.0], dtype=np.float32),
+            high=np.array([1.0, 1.0], dtype=np.float32),
             dtype=np.float32,
         )
 
@@ -270,8 +274,7 @@ class RacingEnv(gym.Env):
         self.current_checkpoint = 0
 
         # Control history (for observation)
-        self.prev_throttle = 0.0
-        self.prev_brake = 0.0
+        self.prev_pedal = 0.0
         self.prev_steer = 0.0
 
         # Previous position for distance calculation
@@ -356,9 +359,8 @@ class RacingEnv(gym.Env):
             # Curvature Ahead (12D), curvature x CURVATURE_SCALE_M
             *([-2.0] * self.CURVATURE_DIM),
 
-            # Control Context (3D)
-            0.0,    # prev_throttle [0, 1]
-            0.0,    # prev_brake [0, 1]
+            # Control Context (2D)
+            -1.0,   # prev_pedal [-1, 1]
             -1.0,   # prev_steer [-1, 1]
         ], dtype=np.float32)
 
@@ -385,9 +387,8 @@ class RacingEnv(gym.Env):
             # Curvature Ahead (12D)
             *([2.0] * self.CURVATURE_DIM),
 
-            # Control Context (3D)
-            1.0,    # prev_throttle
-            1.0,    # prev_brake
+            # Control Context (2D)
+            1.0,    # prev_pedal
             1.0,    # prev_steer
         ], dtype=np.float32)
 
@@ -675,11 +676,10 @@ class RacingEnv(gym.Env):
         curvature_ahead = self._curvature_ahead(track_state["closest_idx"])
 
         # =====================================================================
-        # Control Context (3D)
+        # Control Context (2D)
         # =====================================================================
 
-        prev_throttle = self.prev_throttle
-        prev_brake = self.prev_brake
+        prev_pedal = self.prev_pedal
         prev_steer = self.prev_steer
 
         actual_steering_angle = prev_steer * self.vehicle_spec.max_steering_angle
@@ -711,9 +711,8 @@ class RacingEnv(gym.Env):
             # Curvature Ahead (12D)
             *curvature_ahead,
 
-            # Control Context (3D)
-            prev_throttle,
-            prev_brake,
+            # Control Context (2D)
+            prev_pedal,
             prev_steer,
         ], dtype=np.float32)
 
@@ -825,8 +824,7 @@ class RacingEnv(gym.Env):
         self.physics_diverged = False
 
         # Reset control history
-        self.prev_throttle = 0.0
-        self.prev_brake = 0.0
+        self.prev_pedal = 0.0
         self.prev_steer = 0.0
 
         # Drop the previous episode's track state: the new position is
@@ -857,9 +855,9 @@ class RacingEnv(gym.Env):
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         """Execute one step in the environment."""
         # Parse action
-        throttle = min(max(float(action[0]), 0.0), 1.0)
-        brake = min(max(float(action[1]), 0.0), 1.0)
-        steer_command = _clip(float(action[2]), 1.0)
+        pedal = _clip(float(action[0]), 1.0)
+        throttle, brake = max(pedal, 0.0), max(-pedal, 0.0)
+        steer_command = _clip(float(action[1]), 1.0)
 
         # Convert steering command to angle
         steer_angle = steer_command * self.vehicle_spec.max_steering_angle
@@ -878,8 +876,7 @@ class RacingEnv(gym.Env):
             self.physics_diverged = self.physics_events["non_finite"] > 0
 
         # Store control history for next observation
-        self.prev_throttle = throttle
-        self.prev_brake = brake
+        self.prev_pedal = pedal
         self.prev_steer = steer_command
 
         # Compute track state. _get_obs() below reads it back from the cache

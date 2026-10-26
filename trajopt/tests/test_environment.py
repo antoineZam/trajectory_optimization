@@ -400,7 +400,7 @@ def test_track_state_is_computed_once_per_step(env: RacingEnv, monkeypatch):
     monkeypatch.setattr(env, "_compute_track_state", counting)
 
     for _ in range(20):
-        env.step(np.array([0.4, 0.0, 0.05], dtype=np.float32))
+        env.step(np.array([0.4, 0.05], dtype=np.float32))
 
     assert len(calls) == 20, f"expected one computation per step, got {len(calls)}"
 
@@ -409,7 +409,7 @@ def test_reset_invalidates_the_track_state_cache(env: RacingEnv):
     """A new episode must not read the previous episode's cached track state."""
     env.reset(seed=0)
     for _ in range(10):
-        env.step(np.array([0.6, 0.0, 0.3], dtype=np.float32))
+        env.step(np.array([0.6, 0.3], dtype=np.float32))
 
     stale = env._cached_track_state
     assert stale is not None
@@ -447,7 +447,7 @@ def test_local_index_search_agrees_with_the_global_one(env: RacingEnv):
 
     # A driven episode: consecutive positions, which is the fast path.
     for _ in range(300):
-        env.step(np.array([0.8, 0.0, 0.15], dtype=np.float32))
+        env.step(np.array([0.8, 0.15], dtype=np.float32))
         assert_closest(np.array([env.state.x, env.state.y]))
 
     # Teleports the window cannot cover: the seam, the far side of the track,
@@ -502,7 +502,7 @@ def test_wheels_are_counted_once_per_step(track, vehicle_spec, monkeypatch):
     monkeypatch.setattr(env, "_count_wheels_inside_track", counting)
 
     for _ in range(15):
-        env.step(np.array([0.4, 0.0, 0.05], dtype=np.float32))
+        env.step(np.array([0.4, 0.05], dtype=np.float32))
 
     assert calls == 15, f"expected one count per step, got {calls}"
 
@@ -523,7 +523,7 @@ def test_telemetry_reports_the_real_checkpoint_count(
         enable_telemetry=True,
     )
     env.reset(seed=0)
-    env.step(np.array([0.4, 0.0, 0.0], dtype=np.float32))
+    env.step(np.array([0.4, 0.0], dtype=np.float32))
 
     assert "CP: 0/7" in capsys.readouterr().out
     summary = env.telemetry.end_episode(False, "test", "standard")
@@ -549,7 +549,7 @@ def test_physics_clamps_are_reported_with_the_episode(track, vehicle_spec, monke
                     enable_telemetry=False)
     env.reset(seed=0)
     for _ in range(5):
-        _, _, terminated, truncated, info = env.step(np.array([0.5, 0.0, 0.0], dtype=np.float32))
+        _, _, terminated, truncated, info = env.step(np.array([0.5, 0.0], dtype=np.float32))
 
     assert truncated and not terminated
     assert info["physics_clamps"]["yaw_rate"] == 5
@@ -573,7 +573,7 @@ def test_a_diverged_integration_ends_the_episode(track, vehicle_spec, monkeypatc
     monkeypatch.setattr(rl_environment, "step_dynamics", diverging_step)
     env = RacingEnv(track=track, veh_spec=vehicle_spec, enable_telemetry=False)
     env.reset(seed=0)
-    _, _, terminated, truncated, info = env.step(np.array([0.5, 0.0, 0.0], dtype=np.float32))
+    _, _, terminated, truncated, info = env.step(np.array([0.5, 0.0], dtype=np.float32))
 
     assert terminated and not truncated
     assert info["physics_diverged"]
