@@ -137,9 +137,9 @@ la piste (écart latéral, erreur de cap, distances aux bords), quatre points de
 la ligne médiane à 20, 50, 80 et 100 m en coordonnées polaires, la **courbure
 moyenne de douze tronçons de piste jusqu'à 250 m devant**, et les commandes
 précédentes. La courbure lointaine est ce qui permet de freiner à temps :
-une GT3 lancée à 75 m/s freine sur ≈ 140 m, et au point de freinage de chaque
-gros freinage de la bibliothèque, les quatre points polaires n'avaient pas
-bougé d'un dixième de degré. La progression absolue autour du tour a été
+une GT3 lancée à 75 m/s freine sur ≈ 140 m, et au point de freinage des sept
+plus longs freinages de la bibliothèque, les quatre points polaires n'avaient
+pas bougé d'un dixième de degré. La progression absolue autour du tour a été
 retirée : elle ne veut rien dire d'un circuit à l'autre.
 
 **Actions** : une **pédale** dans [-1, 1], accélérateur au-dessus de zéro et
