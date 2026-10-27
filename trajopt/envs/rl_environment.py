@@ -97,7 +97,7 @@ class RLConfig:
     time_penalty: float = 0.5
     centerline_reward_scale: float = 0.02  # Edge-proximity penalty scale
 
-    # Milestone rewards: ~37% of a completed lap's return
+    # Milestone rewards: ~40% of a completed lap's return
     checkpoint_bonus: float = 5.0  # Per checkpoint, one every checkpoint_spacing
     lap_completion_bonus: float = 15.0  # For completing a lap
 
@@ -187,9 +187,10 @@ class RacingEnv(gym.Env):
     # The corner a braking zone is for: from 75 m/s a GT3 brakes for up to
     # 140 m, and the four lookahead points end at 100 m, so at the braking
     # point of the library's seven longest stops, all from 70-80 m/s, they
-    # deviated by less than 0.1 degree. The curvature ahead reaches past any braking distance, finely
-    # near the car and coarsely far from it, each bin the stretch's mean
-    # curvature so that no corner falls between two samples.
+    # deviated by less than 0.1 degree. The curvature ahead reaches past any
+    # braking distance, finely near the car and coarsely far from it, each
+    # bin the stretch's mean curvature so that no corner falls between two
+    # samples.
     CURVATURE_BINS_M = (0.0, 10.0, 20.0, 30.0, 45.0, 60.0, 80.0, 100.0, 125.0, 150.0,
                         180.0, 215.0, 250.0)
     CURVATURE_DIM = len(CURVATURE_BINS_M) - 1
