@@ -86,11 +86,19 @@ class SpeedProfile:
 
 @dataclass(frozen=True)
 class ReferenceLap:
-    """A circuit's quasi-static lap times, and the line the faster one is on."""
+    """A circuit's quasi-static lap times, and the line the faster one is on.
+
+    Attributes:
+        centerline_time: Lap time on the centerline (s).
+        racing_line_time: Lap time on the minimum-curvature line (s).
+        racing_line: The minimum-curvature line's vertices, shape (N, 2).
+        profile: The speed profile along the racing line.
+    """
 
     centerline_time: float
     racing_line_time: float
     racing_line: np.ndarray
+    profile: SpeedProfile
 
     @property
     def time(self) -> float:
@@ -403,10 +411,12 @@ def reference_lap(spec: VehicleSpec, track: Track, step: float = 1.0) -> Referen
         width=track.width,
         interpolation_resolution=len(resample_closed(racing_line, step)),
     ).interpolated_centerline
+    profile = speed_profile(spec, smooth_line, step)
     return ReferenceLap(
         centerline_time=speed_profile(spec, track.interpolated_centerline, step).lap_time,
-        racing_line_time=speed_profile(spec, smooth_line, step).lap_time,
+        racing_line_time=profile.lap_time,
         racing_line=racing_line,
+        profile=profile,
     )
 
 
