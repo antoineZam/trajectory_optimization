@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import multiprocessing as mp
+import os
+import pickle
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,6 +106,7 @@ class TrainingConfig:
     tensorboard_log: str | None = None
     log_interval: int = 1        # ROLLOUTS between SB3 log dumps (not steps)
     save_freq: int = 50_000      # Timesteps between intermediate checkpoints (0 = off)
+    eval_freq: int = 50_000      # Timesteps between evaluation laps (0 = off)
 
     @classmethod
     def from_dict(cls, config: dict[str, Any]) -> TrainingConfig:
@@ -116,7 +119,7 @@ class TrainingConfig:
             "timesteps", "learning_rate", "n_steps", "batch_size", "n_epochs",
             "gamma", "gae_lambda", "clip_range", "ent_coef", "vf_coef",
             "max_grad_norm", "verbose", "tensorboard_log", "log_interval",
-            "save_freq", "seed",
+            "save_freq", "eval_freq", "seed",
         ]
         for field in direct_fields:
             if field in config:
@@ -219,6 +222,118 @@ class LapMetricsCallback(BaseCallback):
             self.logger.record("laps/lap_time", float(np.mean(self._lap_times)))
         for outcome, count in self._outcomes.items():
             self.logger.record(f"laps/ended_{outcome}", count / episodes)
+
+
+class LapEvaluationCallback(BaseCallback):
+    """Drive one deterministic lap on each evaluation circuit every `eval_freq` steps.
+
+    This is what the training curves cannot say: whether the policy as the
+    export drives it -- deterministic, from the start line -- completes a lap,
+    on circuits it may never have trained on, and how far it is from the
+    quasi-static reference. Under eval/ in TensorBoard, per circuit:
+    `lap_completed`, `checkpoint_share` and, for a completed lap, `gap_pct`;
+    and over all of them `completion_rate`, `checkpoint_share`, `mean_gap_pct`.
+
+    Training curves are noisy and the last policy is not the best one, so the
+    best evaluated so far is saved apart, with its observation statistics:
+    most laps completed, then most checkpoints, then the smallest gap.
+    """
+
+    def __init__(
+        self,
+        tracks: Sequence[Track],
+        spec: VehicleSpec,
+        env_cfg: dict | None,
+        eval_freq: int,
+        save_dir: str | None = None,
+    ):
+        """Build one evaluation environment per circuit.
+
+        Args:
+            tracks: The evaluation circuits.
+            spec: Vehicle specification.
+            env_cfg: RLConfig overrides; the start is forced onto the line.
+            eval_freq: Timesteps between evaluations.
+            save_dir: Where the best policy goes, or None not to keep it.
+        """
+        super().__init__()
+        cfg = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": False})
+        self._envs = [RacingEnv(track, spec, cfg, enable_telemetry=False) for track in tracks]
+        self._references = {track.name: reference_lap(spec, track).time for track in tracks}
+        self.eval_freq = eval_freq
+        self.save_dir = save_dir
+        self._next_evaluation = eval_freq
+        self.best_score: tuple[float, float, float] | None = None
+        self.best_model_path: str | None = None
+
+    def _on_step(self) -> bool:
+        if self.num_timesteps >= self._next_evaluation:
+            self._next_evaluation += self.eval_freq
+            self.evaluate()
+        return True
+
+    def evaluate(self) -> dict[str, dict[str, float]]:
+        """One lap on every evaluation circuit, logged and scored.
+
+        Returns:
+            Per circuit: `lap_completed` (0 or 1), `checkpoint_share` and, when
+            the lap was completed, `lap_time` and `gap_pct`.
+        """
+        training_env = self.model.get_env()
+        normalizer = training_env if isinstance(training_env, VecNormalize) else None
+
+        results: dict[str, dict[str, float]] = {}
+        for env in self._envs:
+            obs, _ = env.reset(seed=0)
+            while True:
+                # The policy sees observations scaled as in training.
+                seen = obs
+                if normalizer is not None:
+                    seen = cast(np.ndarray, normalizer.normalize_obs(obs))
+                action, _ = self.model.predict(seen, deterministic=True)
+                obs, _, terminated, truncated, info = env.step(action)
+                if terminated or truncated:
+                    break
+
+            name = env.track.name
+            result = {
+                "lap_completed": float(info["lap_completed"]),
+                "checkpoint_share": float(info["checkpoint_share"]),
+            }
+            if info["lap_completed"]:
+                result["lap_time"] = float(info["lap_time"])
+                result["gap_pct"] = gap_to_reference(info["lap_time"], self._references[name])
+            for key, value in result.items():
+                if key != "lap_time":
+                    self.logger.record(f"eval/{name}/{key}", value)
+            results[name] = result
+
+        completion = float(np.mean([r["lap_completed"] for r in results.values()]))
+        share = float(np.mean([r["checkpoint_share"] for r in results.values()]))
+        gaps = [r["gap_pct"] for r in results.values() if "gap_pct" in r]
+        self.logger.record("eval/completion_rate", completion)
+        self.logger.record("eval/checkpoint_share", share)
+        if gaps:
+            self.logger.record("eval/mean_gap_pct", float(np.mean(gaps)))
+
+        summary = ", ".join(
+            f"{name} {r['gap_pct']:+.1f} %" if "gap_pct" in r
+            else f"{name} {100 * r['checkpoint_share']:.0f} % of the lap"
+            for name, r in results.items()
+        )
+        print(f"EVAL at {self.num_timesteps:,} steps: {summary}")
+
+        # Gaps only compare once every circuit is lapped.
+        score = (completion, share, -float(np.mean(gaps)) if completion == 1.0 else -np.inf)
+        if self.best_score is None or score > self.best_score:
+            self.best_score = score
+            if self.save_dir is not None:
+                os.makedirs(self.save_dir, exist_ok=True)
+                self.best_model_path = os.path.join(self.save_dir, "best_model")
+                self.model.save(self.best_model_path)
+                if normalizer is not None:
+                    normalizer.save(os.path.join(self.save_dir, "best_vec_normalize.pkl"))
+        return results
 
 
 def load_tracks(
@@ -387,6 +502,7 @@ def train_and_export(
     arc_step: float = DEFAULT_ARC_STEP,
     use_subproc: bool = True,
     env_cfg: dict | None = None,
+    eval_track_paths: Sequence[str] = (),
     # Legacy parameters for backwards compatibility
     timesteps: int | None = None,
     n_envs: int | None = None,
@@ -403,6 +519,8 @@ def train_and_export(
         arc_step: Metres between interpolated centerline samples.
         use_subproc: Whether to use SubprocVecEnv (True) or DummyVecEnv (False).
         env_cfg: Environment/reward configuration (the Hydra `env` group).
+        eval_track_paths: Circuits to drive an evaluation lap on every
+            `eval_freq` steps; the best policy on them is the one exported.
         timesteps: (Legacy) Override total timesteps.
         n_envs: (Legacy) Override number of environments.
 
@@ -497,11 +615,17 @@ def train_and_export(
     else:
         print("WARNING: tensorboard_log is unset - this run will produce no learning curves.")
 
-    import os
     model_dir = os.path.join(os.path.dirname(out_path), "saved_model")
     os.makedirs(model_dir, exist_ok=True)
 
     callbacks: list[BaseCallback] = [PhysicsHealthCallback(), LapMetricsCallback()]
+    evaluation = None
+    if eval_track_paths and cfg.eval_freq > 0:
+        evaluation = LapEvaluationCallback(
+            load_tracks(list(eval_track_paths), arc_step), spec, env_cfg,
+            eval_freq=cfg.eval_freq, save_dir=os.path.join(model_dir, "best"),
+        )
+        callbacks.append(evaluation)
     if cfg.save_freq > 0:
         # save_freq counts calls per env, so divide to get global timesteps
         callbacks.append(
@@ -534,6 +658,16 @@ def train_and_export(
     obs_rms = env.obs_rms if isinstance(env, VecNormalize) else None
     clip_obs = float(env.clip_obs) if isinstance(env, VecNormalize) else 10.0
     env.close()
+
+    # Export the best evaluated policy rather than the last one
+    if evaluation is not None and evaluation.best_model_path is not None:
+        model = PPO.load(evaluation.best_model_path, device="auto")
+        best_stats = os.path.join(os.path.dirname(evaluation.best_model_path),
+                                  "best_vec_normalize.pkl")
+        if obs_rms is not None and os.path.exists(best_stats):
+            with open(best_stats, "rb") as handle:
+                obs_rms = pickle.load(handle).obs_rms
+        print(f"\nExporting the best evaluated policy, kept in {evaluation.best_model_path}")
 
     print(f"\nExporting a racing line on each of the {len(tracks)} track(s)...")
     trajectories: dict[str, np.ndarray] = {}

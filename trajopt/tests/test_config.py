@@ -138,3 +138,14 @@ def test_the_initial_action_noise_reaches_the_policy(preset: str):
 
     cfg = TrainingConfig.from_dict(data)
     assert cfg.log_std_init == data["network"]["log_std_init"]
+
+
+@pytest.mark.parametrize("preset", TRAINING_PRESETS)
+def test_every_preset_evaluates_several_times(preset: str):
+    """`eval_freq` must be parsed and fit several evaluation laps in the run."""
+    with (CONF_DIR / "training" / preset).open(encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+
+    cfg = TrainingConfig.from_dict(data)
+    assert cfg.eval_freq == data["eval_freq"] > 0
+    assert cfg.timesteps / cfg.eval_freq >= 4

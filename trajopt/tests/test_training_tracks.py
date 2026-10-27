@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 from omegaconf import OmegaConf
@@ -236,3 +237,78 @@ def test_lap_metrics_are_logged_per_rollout():
         "laps/ended_wheel_violation": 0.5,
     }
 
+
+
+def _evaluation_model(drive):
+    """A stand-in for PPO: `drive` picks the action, saves are recorded."""
+    from types import SimpleNamespace
+
+    recorded: dict[str, float] = {}
+    saved: list[str] = []
+    model = SimpleNamespace(
+        num_timesteps=0,
+        logger=SimpleNamespace(record=lambda key, value: recorded.__setitem__(key, value)),
+        predict=lambda obs, deterministic: (drive(), None),
+        save=saved.append,
+        get_env=lambda: None,
+    )
+    return model, recorded, saved
+
+
+def test_an_evaluation_lap_is_scored_against_the_reference(track, vehicle_spec, tmp_path):
+    """A completed lap logs its gap; the first evaluation is the best so far."""
+    from controllers.pure_pursuit import PurePursuitController
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10,
+                                     save_dir=str(tmp_path))
+    env = callback._envs[0]
+    controller = PurePursuitController(track, vehicle_spec)
+    model, recorded, saved = _evaluation_model(lambda: controller.act(env.state))
+    callback.init_callback(model)  # type: ignore[arg-type]
+
+    results = callback.evaluate()
+
+    assert results["oval"]["lap_completed"] == 1.0
+    assert recorded["eval/completion_rate"] == 1.0
+    # The reference controller is a validity test, not a fast lap
+    assert 20.0 < recorded["eval/oval/gap_pct"] < 100.0
+    assert saved == [str(tmp_path / "best_model")]
+
+
+def test_a_worse_evaluation_does_not_replace_the_best_policy(track, vehicle_spec, tmp_path):
+    from controllers.pure_pursuit import PurePursuitController
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10,
+                                     save_dir=str(tmp_path))
+    env = callback._envs[0]
+    controller = PurePursuitController(track, vehicle_spec)
+    lapping = True
+    model, recorded, saved = _evaluation_model(
+        lambda: controller.act(env.state) if lapping else np.array([-1.0, 0.0])
+    )
+    callback.init_callback(model)  # type: ignore[arg-type]
+
+    callback.evaluate()
+    lapping = False
+    callback.evaluate()
+
+    assert recorded["eval/completion_rate"] == 0.0, "a braked car must not lap"
+    assert len(saved) == 1, "the lapping policy must stay the best"
+
+
+def test_evaluation_runs_every_eval_freq_steps(track, vehicle_spec):
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=100)
+    model, recorded, _ = _evaluation_model(lambda: np.array([-1.0, 0.0]))
+    callback.init_callback(model)  # type: ignore[arg-type]
+    evaluations = []
+    callback.evaluate = lambda: evaluations.append(model.num_timesteps)  # type: ignore[method-assign]
+
+    for timesteps in range(0, 450, 4):
+        model.num_timesteps = timesteps
+        callback.on_step()
+
+    assert evaluations == [100, 200, 300, 400]

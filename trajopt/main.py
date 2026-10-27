@@ -178,6 +178,7 @@ def mode_optimize(cfg: DictConfig) -> None:
     from rl.optimal_line_finder import train_and_export
 
     track_paths = resolve_training_tracks(cfg)
+    eval_track_paths = resolve_eval_tracks(cfg)
     output_path = cfg.paths.optimal_trajectory
 
     # Convert configs to dict for compatibility
@@ -193,6 +194,7 @@ def mode_optimize(cfg: DictConfig) -> None:
         training_cfg=training_cfg,
         env_cfg=env_cfg,
         use_subproc=True,
+        eval_track_paths=eval_track_paths,
     )
 
     plot_exported_laps(track_paths, trajectories)

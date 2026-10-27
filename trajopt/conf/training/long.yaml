@@ -41,3 +41,4 @@ seed: 0
 tensorboard_log: ./tb_logs  # Learning curves; view with: tensorboard --logdir tb_logs
 log_interval: 1            # ROLLOUTS between log dumps, not steps. 1 = one curve point per update.
 save_freq: 100000
+eval_freq: 100000           # Timesteps between evaluation laps on paths.eval_tracks (0 = off)
