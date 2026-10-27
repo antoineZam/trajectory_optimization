@@ -112,6 +112,10 @@ poetry run python main.py "paths.tracks=[monza,spa_francorchamps]"
 poetry run python main.py paths.tracks=null   # uniquement paths.track
 ```
 
+Par défaut, `hungaroring` et `silverstone` sont **tenus à l'écart** de
+l'entraînement (`paths.eval_tracks`, `paths.hold_out_eval_tracks`) et servent
+à l'évaluation : ce qu'elle mesure est la conduite d'un circuit jamais vu.
+
 Deux réglages suivent désormais la longueur du circuit au lieu d'être fixés
 (`conf/env/default.yaml`) :
 
@@ -120,13 +124,53 @@ Deux réglages suivent désormais la longueur du circuit au lieu d'être fixés
   sur l'ovale de 607 m ne couvrent que 2 km des 7 km de Spa : chaque épisode y
   serait tronqué au tiers du tour.
 - `num_checkpoints: null` — un checkpoint tous les `checkpoint_spacing` mètres
-  (150 m). Quatre checkpoints font 150 m d'écart sur l'ovale mais 1,75 km à Spa,
-  bien au-delà de l'horizon de `gamma` (0,995, soit ~10 s, ~250 m).
+  (150 m). Quatre checkpoints font 150 m d'écart sur l'ovale mais 1,75 km à Spa.
 
-À noter : sur les circuits longs, le bonus de tour complet reste un événement
-terminal et son poids relatif diminue (15 points contre 700 de récompense de
-progression à Spa). C'est `gamma` qu'il faut augmenter pour qu'il porte plus
-loin, pas le barème.
+`gamma` vaut 0,999, un horizon de 50 s : à 0,995 il était de 10 s, alors qu'un
+tour de la bibliothèque dure une à deux minutes.
+
+## Tâche d'apprentissage
+
+**Observation** (31 dimensions, `envs/rl_environment.py`) : l'état de la
+voiture (vitesse, vitesse latérale, lacet, dérive, braquage), sa position sur
+la piste (écart latéral, erreur de cap, distances aux bords), quatre points de
+la ligne médiane à 20, 50, 80 et 100 m en coordonnées polaires, la **courbure
+moyenne de douze tronçons de piste jusqu'à 250 m devant**, et les commandes
+précédentes. La courbure lointaine est ce qui permet de freiner à temps :
+une GT3 lancée à 75 m/s freine sur ≈ 140 m, et au point de freinage de chaque
+gros freinage de la bibliothèque, les quatre points polaires n'avaient pas
+bougé d'un dixième de degré. La progression absolue autour du tour a été
+retirée : elle ne veut rien dire d'un circuit à l'autre.
+
+**Actions** : une **pédale** dans [-1, 1], accélérateur au-dessus de zéro et
+frein en dessous, et une **commande de braquage** exprimée en part du braquage
+que la vitesse autorise. Avec deux axes accélérateur/frein, la politique
+gaussienne appuyait sur les deux à la fois et freinait au hasard un pas sur
+dix : la politique déterministe de l'export, qui ne freinait jamais, n'était
+pas celle qui avait appris. En part du braquage maximal à l'arrêt, les trois
+quarts de la course de commande étaient morts à 60 m/s.
+
+**Récompense** : la progression le long de la piste (0,1 par mètre), moins un
+**coût par seconde** (0,5), plus les checkpoints et le bonus de tour. Un tour
+rapporte donc d'autant plus qu'il est rapide, et rouler sous 5 m/s coûte plus
+qu'il ne rapporte. Un épisode qui couvre moins de 10 m en 5 s s'arrête
+comme un échec, au lieu de laisser la voiture stationner jusqu'à la fin du
+budget.
+
+**Mesure** : TensorBoard reçoit, par rollout, le taux de tours complets, la
+part de checkpoints, le temps au tour et la cause de fin des épisodes
+(`laps/*`), la santé de la physique (`physics/*`) et, tous les `eval_freq`
+pas, un tour déterministe sur chaque circuit d'évaluation, son écart à la
+référence quasi statique (`eval/*`). La meilleure politique évaluée est gardée
+dans `saved_model/best/` et c'est elle qui est exportée.
+
+Une conclusion demande plusieurs graines ; avec un répertoire de sortie par
+lancement pour qu'elles ne s'écrasent pas :
+
+```bash
+poetry run python main.py --multirun training.seed=0,1,2 \
+    'paths.optimal_trajectory=${hydra:runtime.output_dir}/optimal_traj.npy'
+```
 
 ## Référence d'optimalité
 
