@@ -164,6 +164,15 @@ pas, un tour déterministe sur chaque circuit d'évaluation, son écart à la
 référence quasi statique (`eval/*`). La meilleure politique évaluée est gardée
 dans `saved_model/best/` et c'est elle qui est exportée.
 
+À la fin d'un entraînement, l'export conduit un tour depuis la ligne sur
+chaque circuit et écrit dans le répertoire Hydra du lancement un **rapport par
+circuit** : `report.md` et `report.json` (tour complet, checkpoints, temps au
+tour, temps de référence, écart, vitesse de pointe) et une figure
+`speed_<circuit>.png` qui superpose la vitesse du tour exporté et celle de la
+référence le long de la ligne médiane — c'est là qu'on voit où le temps se
+perd. Les composantes de la récompense (progression, temps, bords, jalons,
+pénalité de fin) sont aussi enregistrées pas à pas dans la télémétrie.
+
 Une conclusion demande plusieurs graines ; avec un répertoire de sortie par
 lancement pour qu'elles ne s'écrasent pas :
 
