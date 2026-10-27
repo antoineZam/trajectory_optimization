@@ -42,6 +42,7 @@ from stable_baselines3.common.vec_env import (
 from envs.rl_environment import RacingEnv, RLConfig
 from physics.physics_engine import VehicleSpec, get_gear_speed_info
 from utils.lap_sim import gap_to_reference, reference_lap
+from utils.report import LapReport, lap_report, plot_speed_profile, write_report
 from utils.track import Track, load_track_json
 
 # Default number of parallel environments
@@ -503,6 +504,7 @@ def train_and_export(
     use_subproc: bool = True,
     env_cfg: dict | None = None,
     eval_track_paths: Sequence[str] = (),
+    report_dir: str | None = None,
     # Legacy parameters for backwards compatibility
     timesteps: int | None = None,
     n_envs: int | None = None,
@@ -521,6 +523,8 @@ def train_and_export(
         env_cfg: Environment/reward configuration (the Hydra `env` group).
         eval_track_paths: Circuits to drive an evaluation lap on every
             `eval_freq` steps; the best policy on them is the one exported.
+        report_dir: Where to write the per-circuit report of the export and
+            its speed-profile figures, or None for the console alone.
         timesteps: (Legacy) Override total timesteps.
         n_envs: (Legacy) Override number of environments.
 
@@ -671,8 +675,9 @@ def train_and_export(
 
     print(f"\nExporting a racing line on each of the {len(tracks)} track(s)...")
     trajectories: dict[str, np.ndarray] = {}
+    reports: list[LapReport] = []
     for track_path, track in zip(paths, tracks, strict=True):
-        traj, lap_completed, checkpoints_hit = _export_best_lap(
+        traj, lap_completed, checkpoints_hit, num_checkpoints = _export_best_lap(
             model=model,
             track_path=track_path,
             track_name=track.name,
@@ -689,48 +694,19 @@ def train_and_export(
         np.save(destination, traj)
         trajectories[track.name] = traj
 
-        status = _export_status(
-            spec, track, traj, lap_completed, checkpoints_hit, RLConfig.from_dict(env_cfg).dt
-        )
-        print(f"  {track.name:22s} {len(traj):5d} points, {status} -> {destination}")
+        reference = reference_lap(spec, track)
+        report = lap_report(spec, track, traj, lap_completed, checkpoints_hit, num_checkpoints,
+                            RLConfig.from_dict(env_cfg).dt, reference)
+        reports.append(report)
+        print(f"  {track.name:22s} {len(traj):5d} points, {report.status()} -> {destination}")
+        if report_dir is not None:
+            Path(report_dir).mkdir(parents=True, exist_ok=True)
+            plot_speed_profile(track, traj, reference, Path(report_dir) / f"speed_{track.name}.png")
 
+    if report_dir is not None:
+        _, markdown = write_report(reports, Path(report_dir))
+        print(f"\nReport written to {markdown}")
     return trajectories
-
-
-def _export_status(
-    spec: VehicleSpec,
-    track: Track,
-    trajectory: np.ndarray,
-    lap_completed: bool,
-    checkpoints_hit: int,
-    dt: float,
-) -> str:
-    """How an exported run went: its lap time against the quasi-static reference.
-
-    The reference is computed for the car being trained, so it holds whatever
-    the vehicle config. The exported lap starts on the line at `min_speed`,
-    where the reference is a flying lap, so a few seconds of the gap are the
-    standing start.
-
-    Args:
-        spec: Vehicle specification.
-        track: The circuit driven.
-        trajectory: The exported run, one row per step.
-        lap_completed: Whether the run finished its lap.
-        checkpoints_hit: Checkpoints it reached.
-        dt: Control step (s).
-
-    Returns:
-        A one-line status.
-    """
-    if not lap_completed:
-        return f"{checkpoints_hit} checkpoints only"
-    lap_time = len(trajectory) * dt
-    reference = reference_lap(spec, track).time
-    return (
-        f"lap {lap_time:.2f} s, {gap_to_reference(lap_time, reference):+.1f} % "
-        f"on the {reference:.2f} s reference"
-    )
 
 
 def _trajectory_path(out_path: str, track_name: str, single: bool) -> Path:
@@ -765,7 +741,7 @@ def _export_best_lap(
     obs_rms=None,
     clip_obs: float = 10.0,
     attempts: int = EXPORT_ATTEMPTS,
-) -> tuple[np.ndarray, bool, int]:
+) -> tuple[np.ndarray, bool, int, int]:
     """Drive the trained policy on one track and keep its best lap.
 
     Args:
@@ -783,7 +759,8 @@ def _export_best_lap(
 
     Returns:
         The trajectory as an (N, 3) array of x, y, speed; whether a lap was
-        completed; and how many checkpoints the exported run hit.
+        completed; how many checkpoints the exported run hit; and how many
+        the lap has.
     """
     raw_eval_env = DummyVecEnv([
         make_env_factory(
@@ -890,7 +867,7 @@ def _export_best_lap(
     eval_env.close()
 
     traj = np.stack([np.array(xs), np.array(ys), np.array(vs)], axis=1)
-    return traj, lap_completed, checkpoints_hit
+    return traj, lap_completed, checkpoints_hit, racing_env.num_checkpoints
 
 
 def _print_training_info(

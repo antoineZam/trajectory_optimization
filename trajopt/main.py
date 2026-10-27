@@ -173,7 +173,7 @@ def config_dict(node: DictConfig) -> dict[str, Any]:
     return {str(key): value for key, value in container.items()}
 
 
-def mode_optimize(cfg: DictConfig) -> None:
+def mode_optimize(cfg: DictConfig, run_dir: Path) -> None:
     """Run trajectory optimization using RL."""
     from rl.optimal_line_finder import train_and_export
 
@@ -195,6 +195,7 @@ def mode_optimize(cfg: DictConfig) -> None:
         env_cfg=env_cfg,
         use_subproc=True,
         eval_track_paths=eval_track_paths,
+        report_dir=str(run_dir),
     )
 
     plot_exported_laps(track_paths, trajectories)
@@ -286,7 +287,7 @@ def main(cfg: DictConfig) -> None:
         print(f"Hydra run directory: {run_dir}")
 
         if cfg.mode == "optimize":
-            mode_optimize(cfg)
+            mode_optimize(cfg, run_dir)
         elif cfg.mode == "simulate":
             mode_simulate(cfg)
         else:
