@@ -6,6 +6,9 @@ defaults:
   - vehicle: default
   - env: default
   - training: default
+  # Everything a run prints goes to console.log (utils/run_logging.py); the
+  # main.log Hydra would add stayed empty in every run directory.
+  - override hydra/job_logging: disabled
   - _self_
 
 # Application mode: "optimize" or "simulate"
