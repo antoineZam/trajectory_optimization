@@ -693,17 +693,20 @@ def _integrate(
         direction = 1.0 if vx > 0.0 else -1.0 if vx < 0.0 else 0.0  # 0 at rest
         # Rolling where they point, the tyres carry no lateral slip to share
         # their grip with.
-        rolling_ax = (Fx_front + Fx_rear - direction * drag) / mass
+        rolling_ax = (Fx_front * cos_steer + Fx_rear - direction * drag) / mass
 
         Fx_front, Fy_front = _apply_friction_circle(Fx_front, Fy_front, Fy_max_front)
         Fx_rear, Fy_rear = _apply_friction_circle(Fx_rear, Fy_rear, Fy_max_rear)
 
-        Fx_long = Fx_front + Fx_rear - direction * drag
-
-        # Equations of motion (planar bicycle model)
-        ax = (Fx_long - Fy_front * sin_steer) / mass
-        ay = (Fy_front * cos_steer + Fy_rear) / mass
-        yaw_acc = (lf * Fy_front * cos_steer - lr * Fy_rear) / yaw_inertia
+        # Equations of motion (planar bicycle model). The front tyre's forces
+        # are in the steered wheel's frame, both of them: its brake force
+        # pointed straight back whatever the lock, so trail-braking had no
+        # yaw moment of its own and a front-driven car pulled straight ahead.
+        front_x = Fx_front * cos_steer - Fy_front * sin_steer
+        front_y = Fx_front * sin_steer + Fy_front * cos_steer
+        ax = (front_x + Fx_rear - direction * drag) / mass
+        ay = (front_y + Fy_rear) / mass
+        yaw_acc = (lf * front_y - lr * Fy_rear) / yaw_inertia
 
         # Semi-implicit Euler: update velocities first, then positions with
         # new velocities. The body frame turns over the step, and the velocity

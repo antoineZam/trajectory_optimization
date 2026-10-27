@@ -205,6 +205,24 @@ def test_a_creeping_car_turns_on_its_steering_geometry(
     )
 
 
+def test_drive_on_the_steered_axle_pulls_the_nose_round(vehicle_spec: VehicleSpec):
+    """The front tyre pushes along the wheel, not along the car.
+
+    Its longitudinal force used to act straight ahead whatever the lock, so a
+    front-driven car under power yawed exactly as it did coasting. Over one
+    sub-step, well inside the friction circle, part of the drive now turns
+    the nose.
+    """
+    front_driven = replace(vehicle_spec, drive_split_front=1.0)
+    steer = np.radians(5.0)
+
+    def yaw_rate(throttle: float) -> float:
+        state = _state(vx=10.0, gear=1)
+        return step_dynamics(front_driven, state, 0.005, throttle, 0.0, steer).yaw_rate
+
+    assert yaw_rate(0.3) > 1.02 * yaw_rate(0.0)
+
+
 @pytest.mark.parametrize("front_share", [0.40, 0.60])
 def test_where_the_mass_sits_does_not_skew_the_balance(
     vehicle_spec: VehicleSpec, front_share: float
