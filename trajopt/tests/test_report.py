@@ -1,0 +1,70 @@
+"""The per-circuit report of an exported run."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from controllers.pure_pursuit import PurePursuitController
+from envs.rl_environment import RacingEnv
+from physics.physics_engine import VehicleSpec
+from utils.lap_sim import reference_lap
+from utils.report import centerline_distance, lap_report, plot_speed_profile, write_report
+from utils.track import Track
+
+
+def _reference_run(env: RacingEnv) -> tuple[np.ndarray, int]:
+    """The reference controller's lap, recorded as the export records one."""
+    controller = PurePursuitController(env.track, env.vehicle_spec)
+    env.reset(seed=0)
+    rows = [[env.state.x, env.state.y, env.state.vx]]
+    for _ in range(env.max_steps):
+        _, _, terminated, truncated, _ = env.step(controller.act(env.state))
+        if terminated or truncated:
+            break
+        rows.append([env.state.x, env.state.y, float(np.hypot(env.state.vx, env.state.vy))])
+    return np.array(rows), len(env.checkpoints_hit)
+
+
+def test_distance_keeps_counting_across_the_start_line(track: Track):
+    """A path that goes round more than once must not jump back to zero."""
+    centerline = track.interpolated_centerline
+    path = np.vstack([centerline[::10], centerline[::10]])
+    distance = centerline_distance(track, path)
+
+    assert np.all(np.diff(distance) > 0.0)
+    assert distance[-1] == pytest.approx(2.0 * track.lap_length, rel=0.02)
+
+
+def test_a_completed_lap_is_measured_against_the_reference(
+    env: RacingEnv, vehicle_spec: VehicleSpec, tmp_path
+):
+    trajectory, checkpoints = _reference_run(env)
+    reference = reference_lap(vehicle_spec, env.track)
+    report = lap_report(vehicle_spec, env.track, trajectory, True, checkpoints,
+                        env.num_checkpoints, env.cfg.dt, reference)
+
+    assert report.lap_time_s == pytest.approx(len(trajectory) * env.cfg.dt)
+    assert report.lap_time_s is not None
+    assert report.gap_pct == pytest.approx(
+        100.0 * (report.lap_time_s - reference.time) / reference.time
+    )
+    assert report.distance_m == pytest.approx(env.track.lap_length, rel=0.02)
+    assert "on the" in report.status()
+
+    plot_speed_profile(env.track, trajectory, reference, tmp_path / "speed.png")
+    assert (tmp_path / "speed.png").stat().st_size > 10_000
+
+
+def test_the_report_is_written_for_scripts_and_people(vehicle_spec: VehicleSpec, track, tmp_path):
+    trajectory = np.column_stack([track.interpolated_centerline[:300], np.full(300, 20.0)])
+    report = lap_report(vehicle_spec, track, trajectory, False, 1, 4, 0.05)
+
+    json_path, markdown_path = write_report([report], tmp_path)
+
+    assert json.loads(json_path.read_text(encoding="utf-8"))[0]["lap_completed"] is False
+    markdown = markdown_path.read_text(encoding="utf-8")
+    assert "0/1 circuits lapped" in markdown
+    assert "| oval |" in markdown
+    assert report.status() == f"1/4 checkpoints, {report.distance_m:.0f} m"
