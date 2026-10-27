@@ -64,6 +64,9 @@ def resolve_training_tracks(cfg: DictConfig) -> list[str]:
     * a tag from the library, e.g. `"easy"` or `"hairpin"`, for curriculum runs;
     * a list of layout names, or of paths to track JSON files.
 
+    With `paths.hold_out_eval_tracks`, the evaluation circuits are taken out
+    of the set, so that the evaluation measures circuits never trained on.
+
     Args:
         cfg: The resolved Hydra config.
 
@@ -71,14 +74,54 @@ def resolve_training_tracks(cfg: DictConfig) -> list[str]:
         Paths to the track JSON files to train on.
 
     Raises:
-        ValueError: If the spec matches no track.
+        ValueError: If the spec matches no track, or holding out leaves none.
     """
     spec = cfg.paths.get("tracks")
-    track_dir = cfg.paths.get("track_dir", "data/tracks")
-
     if not spec:
         ensure_sample_track(cfg.paths.track)
         return [cfg.paths.track]
+
+    paths = _resolve_track_set(cfg, "tracks", spec)
+    if cfg.paths.get("hold_out_eval_tracks", False):
+        held_out = set(resolve_eval_tracks(cfg))
+        paths = [path for path in paths if path not in held_out]
+        if not paths:
+            raise ValueError("holding out the evaluation circuits leaves nothing to train on")
+    return paths
+
+
+def resolve_eval_tracks(cfg: DictConfig) -> list[str]:
+    """The circuits the policy is evaluated on as it trains.
+
+    `paths.eval_tracks` takes the same forms as `paths.tracks`; null means no
+    evaluation during training.
+
+    Args:
+        cfg: The resolved Hydra config.
+
+    Returns:
+        Paths to the track JSON files, possibly none.
+    """
+    spec = cfg.paths.get("eval_tracks")
+    return _resolve_track_set(cfg, "eval_tracks", spec) if spec else []
+
+
+def _resolve_track_set(cfg: DictConfig, key: str, spec) -> list[str]:
+    """Paths to the circuits a `paths.tracks`-style spec names.
+
+    Args:
+        cfg: The resolved Hydra config.
+        key: The `paths` key the spec came from, for error messages.
+        spec: `"library"`, a library tag, or a list of names or JSON paths.
+
+    Returns:
+        Paths to the track JSON files.
+
+    Raises:
+        ValueError: If the spec matches no track.
+        FileNotFoundError: If a listed JSON path does not exist.
+    """
+    track_dir = cfg.paths.get("track_dir", "data/tracks")
 
     def library_paths(names: list[str]) -> list[str]:
         ensure_track_library(track_dir)
@@ -90,7 +133,7 @@ def resolve_training_tracks(cfg: DictConfig) -> list[str]:
         tagged = [layout.name for layout in layouts_with_tags(spec)]
         if not tagged:
             raise ValueError(
-                f"paths.tracks={spec!r} is neither 'library', a library tag, nor a "
+                f"paths.{key}={spec!r} is neither 'library', a library tag, nor a "
                 f"list; known layouts: {', '.join(LAYOUTS)}"
             )
         return library_paths(tagged)
@@ -99,7 +142,7 @@ def resolve_training_tracks(cfg: DictConfig) -> list[str]:
     unknown = [name for name in names if name not in LAYOUTS and not name.endswith(".json")]
     if unknown:
         raise ValueError(
-            f"unknown track(s) in paths.tracks: {', '.join(unknown)}; "
+            f"unknown track(s) in paths.{key}: {', '.join(unknown)}; "
             f"known layouts: {', '.join(LAYOUTS)}"
         )
     ensure_track_library(track_dir)

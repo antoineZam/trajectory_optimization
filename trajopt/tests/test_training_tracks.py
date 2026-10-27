@@ -13,7 +13,7 @@ import yaml
 from omegaconf import OmegaConf
 
 from conftest import TRACK_PATH, VEHICLE_CONF
-from main import resolve_training_tracks
+from main import resolve_eval_tracks, resolve_training_tracks
 from rl.optimal_line_finder import _trajectory_path, load_tracks, make_env_factory
 from utils.track_library import LAYOUTS, layouts_with_tags
 
@@ -73,6 +73,35 @@ def test_an_explicit_json_path_passes_through(tmp_path):
 def test_an_unknown_tag_is_rejected_with_the_alternatives(tmp_path):
     with pytest.raises(ValueError, match="neither"):
         resolve_training_tracks(_cfg(tmp_path, tracks="fastest"))
+
+
+def test_evaluation_circuits_are_held_out_of_training(tmp_path):
+    """With hold_out_eval_tracks the policy never trains on what it is evaluated on."""
+    cfg = _cfg(tmp_path, tracks="library", eval_tracks=["hungaroring", "silverstone"],
+               hold_out_eval_tracks=True)
+
+    training = resolve_training_tracks(cfg)
+    evaluation = resolve_eval_tracks(cfg)
+
+    assert [Path(p).stem for p in evaluation] == ["hungaroring", "silverstone"]
+    assert not set(training) & set(evaluation)
+    assert len(training) == len(LAYOUTS) - 2
+
+
+def test_evaluation_circuits_can_also_be_trained_on(tmp_path):
+    cfg = _cfg(tmp_path, tracks="easy", eval_tracks="easy", hold_out_eval_tracks=False)
+
+    assert resolve_training_tracks(cfg) == resolve_eval_tracks(cfg)
+
+
+def test_no_evaluation_circuits_means_no_evaluation(tmp_path):
+    assert resolve_eval_tracks(_cfg(tmp_path, tracks="easy", eval_tracks=None)) == []
+
+
+def test_holding_out_every_training_circuit_is_refused(tmp_path):
+    cfg = _cfg(tmp_path, tracks="easy", eval_tracks="easy", hold_out_eval_tracks=True)
+    with pytest.raises(ValueError, match="nothing to train on"):
+        resolve_training_tracks(cfg)
 
 
 def test_an_unknown_layout_name_is_rejected(tmp_path):

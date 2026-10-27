@@ -17,6 +17,16 @@ track_dir: data/tracks
 #   null                        train on `track` alone
 tracks: library
 
+# Circuits the policy is evaluated on as it trains: one deterministic lap on
+# each every `training.eval_freq` steps, logged under eval/ in TensorBoard,
+# with the best policy so far kept apart. Same forms as `tracks`; null turns
+# evaluation off.
+eval_tracks: [hungaroring, silverstone]
+
+# Train without the evaluation circuits, so that the evaluation measures how
+# the policy drives a circuit it has never seen.
+hold_out_eval_tracks: true
+
 # Exported racing line. A single-track run writes this file; a multi-track run
 # writes one <stem>_<track>.npy per circuit next to it.
 optimal_trajectory: data/optimal_traj.npy
