@@ -152,6 +152,10 @@ class RLConfig:
         return cls(**{k: v for k, v in config.items() if k in known})
 
 
+# The terms the reward is the sum of, as telemetry records them
+REWARD_TERMS = ("progress", "time", "boundary", "milestone", "termination")
+
+
 def _clip(value: float, bound: float) -> float:
     """`value` held within [-bound, bound]; np.clip costs far more on a scalar."""
     return min(max(value, -bound), bound)
@@ -305,6 +309,9 @@ class RacingEnv(gym.Env):
         # read any of them, so a run could train on clamped physics unseen.
         self.physics_events: dict[str, int] = dict.fromkeys(CLAMP_EVENTS, 0)
         self.physics_diverged = False
+
+        # This step's reward, term by term
+        self.reward_terms: dict[str, float] = dict.fromkeys(REWARD_TERMS, 0.0)
 
         # Where the current stall window began: its step and the progress then
         self.stalled = False
@@ -927,6 +934,7 @@ class RacingEnv(gym.Env):
         # Apply termination penalty (only for bad terminations, not lap completion)
         if terminated and not self.lap_completed:
             reward += self.cfg.termination_penalty
+            self.reward_terms["termination"] = self.cfg.termination_penalty
 
         # Log telemetry
         if self.telemetry:
@@ -1037,7 +1045,7 @@ class RacingEnv(gym.Env):
         Over a reference lap (607.3 m, ~500 steps): progress 60.7, time
         -12.5, checkpoints 20, lap bonus 15, total ~83.
         """
-        reward = 0.0
+        terms = dict.fromkeys(REWARD_TERMS, 0.0)
         current_pos = (self.state.x, self.state.y)
         center_dist = track_state["center_dist"]
         half_width = self.track.width / 2.0
@@ -1060,7 +1068,9 @@ class RacingEnv(gym.Env):
         # Expressed in meters travelled along the track, so the weight is a
         # reward-per-meter and does not silently depend on track length or on
         # max_steps the way the old fixed 1500.0 gain did.
-        reward += progress_delta * self.track.lap_length * self.cfg.progress_reward_scale
+        terms["progress"] = (
+            progress_delta * self.track.lap_length * self.cfg.progress_reward_scale
+        )
 
         # Also track distance for telemetry
         if self._prev_position is not None:
@@ -1073,7 +1083,7 @@ class RacingEnv(gym.Env):
         # =====================================================================
         # 2. TIME COST (the lap is a race against the clock)
         # =====================================================================
-        reward -= self.cfg.time_penalty * self.cfg.dt
+        terms["time"] = -self.cfg.time_penalty * self.cfg.dt
 
         # =====================================================================
         # 3. BOUNDARY PENALTY (penalise being near or beyond the track edge,
@@ -1081,18 +1091,18 @@ class RacingEnv(gym.Env):
         # =====================================================================
         if not on_track:
             off_track_amount = (center_dist - half_width) / half_width
-            reward -= self.cfg.off_track_penalty_scale * min(off_track_amount, 2.0)
+            terms["boundary"] = -self.cfg.off_track_penalty_scale * min(off_track_amount, 2.0)
         elif center_dist > half_width * 0.8:
             # Gentle ramp starting at 80% of half-width (near the edge)
             edge_proximity = (center_dist - half_width * 0.8) / (half_width * 0.2)
-            reward -= self.cfg.centerline_reward_scale * edge_proximity
+            terms["boundary"] = -self.cfg.centerline_reward_scale * edge_proximity
 
         # =====================================================================
         # 4. CHECKPOINT MILESTONE BONUS
         # =====================================================================
         if checkpoint_hit:
             checkpoint_reward = self.cfg.checkpoint_bonus
-            reward += checkpoint_reward
+            terms["milestone"] += checkpoint_reward
             # Only the telemetry-enabled worker prints. With laps now
             # completable this fires several times per lap; from every worker
             # it would flood console.log and interleave unreadably.
@@ -1108,7 +1118,7 @@ class RacingEnv(gym.Env):
         # =====================================================================
         if self.cumulative_progress >= 1.0 and not self.lap_completed:
             self.lap_completed = True
-            reward += self.cfg.lap_completion_bonus
+            terms["milestone"] += self.cfg.lap_completion_bonus
             if self.telemetry:
                 avg_speed = (
                     self.total_distance_traveled
@@ -1118,7 +1128,8 @@ class RacingEnv(gym.Env):
                 )
                 print(f"LAP COMPLETED! Steps: {self.step_count}, Avg Speed: {avg_speed:.1f} m/s")
 
-        return reward
+        self.reward_terms = terms
+        return sum(terms.values())
 
     def _check_termination(
         self, track_state: dict, wheels_inside: int | None = None
@@ -1252,13 +1263,11 @@ class RacingEnv(gym.Env):
             current_checkpoint=len(self.checkpoints_hit),
             max_checkpoints=self.num_checkpoints,
             total_reward=reward,
-            track_reward=0.0,  # Simplified reward structure
-            speed_reward=0.0,
-            checkpoint_reward=self.cfg.checkpoint_bonus if checkpoint_hit else 0.0,
-            racing_line_reward=0.0,
-            magnetism_reward=0.0,
-            steering_penalty=0.0,
-            smooth_steering_penalty=0.0,
+            progress_reward=self.reward_terms["progress"],
+            time_reward=self.reward_terms["time"],
+            boundary_reward=self.reward_terms["boundary"],
+            milestone_reward=self.reward_terms["milestone"],
+            termination_reward=self.reward_terms["termination"],
         )
 
         self.telemetry.log_frame(frame)

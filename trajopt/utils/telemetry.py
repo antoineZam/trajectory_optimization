@@ -37,15 +37,13 @@ class TelemetryFrame:
     wheels_inside: int  # Number of wheels inside track
     current_checkpoint: int
     max_checkpoints: int
-    # Rewards
+    # Rewards: the total and the terms it sums (envs.rl_environment.REWARD_TERMS)
     total_reward: float
-    track_reward: float
-    speed_reward: float
-    checkpoint_reward: float
-    racing_line_reward: float
-    magnetism_reward: float  # New: checkpoint magnetism reward
-    steering_penalty: float
-    smooth_steering_penalty: float
+    progress_reward: float     # paid per metre along the track
+    time_reward: float         # the cost of the step's time
+    boundary_reward: float     # near or past the edge
+    milestone_reward: float    # checkpoints and the lap bonus
+    termination_reward: float  # the penalty of an episode that ends badly
 
 
 @dataclass

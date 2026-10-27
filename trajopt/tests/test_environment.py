@@ -633,3 +633,22 @@ def test_an_episode_reports_how_it_ended(env: RacingEnv):
     assert info["outcome"] == "lap_completed"
     assert info["checkpoint_share"] == 1.0
     assert info["lap_time"] == pytest.approx(env.step_count * env.cfg.dt)
+
+
+def test_the_reward_is_the_sum_of_its_logged_terms(track, vehicle_spec):
+    """Telemetry records each term, and they add up to what the agent was paid.
+
+    The breakdown fields used to be written as zeros, so a reward change could
+    only be judged by the total.
+    """
+    env = RacingEnv(track=track, veh_spec=vehicle_spec, cfg=RLConfig(randomize_reset=False),
+                    enable_telemetry=False)
+    env.reset(seed=0)
+    for _ in range(400):
+        # Full throttle, steering hard left: progress, then the edge, then off
+        _, reward, terminated, truncated, _ = env.step(np.array([1.0, 0.6], dtype=np.float32))
+        assert reward == pytest.approx(sum(env.reward_terms.values()))
+        if terminated or truncated:
+            break
+
+    assert terminated and env.reward_terms["termination"] == env.cfg.termination_penalty
