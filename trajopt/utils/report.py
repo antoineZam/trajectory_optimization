@@ -6,14 +6,21 @@ export drives it -- the number the project is after. It is written next to
 the run's Hydra config, as JSON for scripts and Markdown for people, with one
 speed-profile figure per circuit: the lap against the quasi-static reference,
 both along the centerline, which shows where the time goes.
+
+One run is one seed, and two seeds of the same configuration can end a
+training lapping every circuit or none: `python -m utils.report <directory>`
+gathers the reports of a multirun into one account per circuit.
 """
 from __future__ import annotations
 
+import argparse
 import json
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+import yaml
 from matplotlib.figure import Figure
 
 from physics.physics_engine import VehicleSpec
@@ -204,3 +211,147 @@ def write_report(reports: list[LapReport], directory: Path) -> tuple[Path, Path]
         )
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return json_path, markdown_path
+
+
+@dataclass(frozen=True)
+class RunReports:
+    """The reports of one run of a multirun, and the seed it trained with."""
+
+    name: str
+    seed: int | None
+    reports: list[LapReport]
+
+
+@dataclass(frozen=True)
+class CircuitSummary:
+    """How one circuit went over several runs.
+
+    Attributes:
+        track: The circuit.
+        held_out: Whether the runs never trained on it.
+        runs: How many runs drove it.
+        gaps_pct: The gap of each lap completed; there are as many as laps.
+    """
+
+    track: str
+    held_out: bool
+    runs: int
+    gaps_pct: tuple[float, ...]
+
+    @property
+    def laps(self) -> int:
+        """Runs that lapped the circuit from the start line."""
+        return len(self.gaps_pct)
+
+    @property
+    def spread_pct(self) -> float | None:
+        """Standard deviation of the gaps across runs, from two laps on."""
+        return float(np.std(self.gaps_pct, ddof=1)) if self.laps > 1 else None
+
+
+def load_runs(directory: Path) -> list[RunReports]:
+    """Every run's report under `directory`, such as a Hydra multirun's sweep directory.
+
+    Args:
+        directory: Searched recursively for report.json files.
+
+    Returns:
+        One entry per run, named by its path under `directory`, with the seed
+        of its resolved_config.yaml when there is one.
+
+    Raises:
+        FileNotFoundError: If there is no report under `directory`.
+    """
+    paths = sorted(directory.rglob("report.json"))
+    if not paths:
+        raise FileNotFoundError(f"no report.json under {directory}")
+    runs = []
+    for path in paths:
+        reports = [LapReport(**entry) for entry in json.loads(path.read_text(encoding="utf-8"))]
+        config = path.parent / "resolved_config.yaml"
+        seed = None
+        if config.exists():
+            seed = yaml.safe_load(config.read_text(encoding="utf-8"))["training"].get("seed")
+        runs.append(RunReports(path.parent.relative_to(directory).as_posix(), seed, reports))
+    return runs
+
+
+def summarise_circuits(runs: Sequence[RunReports]) -> list[CircuitSummary]:
+    """Each circuit's laps and gaps over the runs, in the order they were driven."""
+    by_track: dict[str, list[LapReport]] = {}
+    for run in runs:
+        for report in run.reports:
+            by_track.setdefault(report.track, []).append(report)
+    return [
+        CircuitSummary(
+            track=track,
+            held_out=reports[0].held_out,
+            runs=len(reports),
+            gaps_pct=tuple(r.gap_pct for r in reports if r.gap_pct is not None),
+        )
+        for track, reports in by_track.items()
+    ]
+
+
+def write_aggregate(directory: Path) -> tuple[Path, Path]:
+    """Write aggregate.json and aggregate.md for the runs under `directory`.
+
+    Args:
+        directory: A multirun's sweep directory, or any directory of runs.
+
+    Returns:
+        The JSON and the Markdown paths, both in `directory`.
+    """
+    runs = load_runs(directory)
+    circuits = summarise_circuits(runs)
+    json_path, markdown_path = directory / "aggregate.json", directory / "aggregate.md"
+    json_path.write_text(json.dumps({
+        "runs": [{"run": run.name, "seed": run.seed,
+                  "reports": [asdict(r) for r in run.reports]} for run in runs],
+        "circuits": [{**asdict(c), "laps": c.laps, "spread_pct": c.spread_pct}
+                     for c in circuits],
+    }, indent=2) + "\n", encoding="utf-8")
+
+    seeds = ", ".join(str(run.seed) for run in runs)
+    lines = [
+        f"# Exported laps over {len(runs)} runs",
+        "",
+        f"Seeds {seeds}. Per circuit, the runs that lapped it from the start line and "
+        "the spread of their gaps to the quasi-static lap on the minimum-curvature "
+        "line, from the same standing start.",
+        "",
+        "| Circuit | Laps | Mean gap | Spread | Best | Worst |",
+        "|---|---|---|---|---|---|",
+    ]
+    for c in circuits:
+        name = f"{c.track} (held out)" if c.held_out else c.track
+        if c.gaps_pct:
+            spread = f"±{c.spread_pct:.1f}" if c.spread_pct is not None else "-"
+            columns = (f"{np.mean(c.gaps_pct):+.1f} % | {spread} | {min(c.gaps_pct):+.1f} % | "
+                       f"{max(c.gaps_pct):+.1f} %")
+        else:
+            columns = "- | - | - | -"
+        lines.append(f"| {name} | {c.laps}/{c.runs} | {columns} |")
+
+    lines += ["", "| Run | Seed | Circuits lapped | Mean gap |", "|---|---|---|---|"]
+    for run in runs:
+        trained = [r for r in run.reports if not r.held_out]
+        gaps = [r.gap_pct for r in trained if r.gap_pct is not None]
+        mean = f"{np.mean(gaps):+.1f} %" if gaps else "-"
+        lines.append(f"| {run.name} | {run.seed} | {len(gaps)}/{len(trained)} | {mean} |")
+    markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return json_path, markdown_path
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI: gather the reports of the runs under a directory into one account."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("directory", type=Path, help="a multirun's sweep directory")
+    args = parser.parse_args(argv)
+    _, markdown = write_aggregate(args.directory)
+    print(markdown.read_text(encoding="utf-8"))
+    print(f"-> {markdown}")
+
+
+if __name__ == "__main__":
+    main()

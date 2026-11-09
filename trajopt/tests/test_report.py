@@ -10,7 +10,16 @@ from controllers.pure_pursuit import PurePursuitController
 from envs.rl_environment import RacingEnv
 from physics.physics_engine import VehicleSpec
 from utils.lap_sim import reference_lap
-from utils.report import centerline_distance, lap_report, plot_speed_profile, write_report
+from utils.report import (
+    LapReport,
+    centerline_distance,
+    lap_report,
+    load_runs,
+    plot_speed_profile,
+    summarise_circuits,
+    write_aggregate,
+    write_report,
+)
 from utils.track import Track
 
 
@@ -95,3 +104,44 @@ def test_held_out_circuits_are_reported_apart(vehicle_spec: VehicleSpec, track, 
     markdown = markdown_path.read_text(encoding="utf-8")
     assert "0/1 circuits lapped from the start line, and 0/1 of those held out" in markdown
     assert "| oval (held out) |" in markdown
+
+
+def _seed_run(directory, seed: int, reports) -> None:
+    """A run directory as Hydra leaves it: its report and its resolved config."""
+    directory.mkdir(parents=True)
+    write_report(reports, directory)
+    (directory / "resolved_config.yaml").write_text(
+        f"training:\n  seed: {seed}\n", encoding="utf-8"
+    )
+
+
+def test_a_multirun_is_summarised_per_circuit_over_its_seeds(tmp_path):
+    def run(track: str, gap: float | None, held_out: bool = False) -> LapReport:
+        return LapReport(
+            track=track, length_m=600.0, lap_completed=gap is not None, checkpoints=4,
+            num_checkpoints=4, distance_m=600.0, lap_time_s=None if gap is None else 20.0,
+            reference_s=17.0, gap_pct=gap, top_speed_mps=30.0, mean_speed_mps=25.0,
+            held_out=held_out,
+        )
+
+    _seed_run(tmp_path / "0", 0, [run("oval", 20.0), run("ring", None, held_out=True)])
+    _seed_run(tmp_path / "1", 1, [run("oval", 30.0), run("ring", None, held_out=True)])
+    _seed_run(tmp_path / "2", 2, [run("oval", None), run("ring", 50.0, held_out=True)])
+
+    circuits = {c.track: c for c in summarise_circuits(load_runs(tmp_path))}
+    assert (circuits["oval"].laps, circuits["oval"].runs) == (2, 3)
+    assert circuits["oval"].spread_pct == pytest.approx(np.std([20.0, 30.0], ddof=1))
+    assert circuits["ring"].held_out and circuits["ring"].spread_pct is None
+
+    json_path, markdown_path = write_aggregate(tmp_path)
+    markdown = markdown_path.read_text(encoding="utf-8")
+    assert "over 3 runs" in markdown and "Seeds 0, 1, 2." in markdown
+    assert "| oval | 2/3 | +25.0 % | ±7.1 | +20.0 % | +30.0 % |" in markdown
+    assert "| ring (held out) | 1/3 |" in markdown
+    assert "| 2 | 2 | 0/1 | - |" in markdown, "a run's own line counts its training circuits"
+    assert json.loads(json_path.read_text(encoding="utf-8"))["circuits"][0]["laps"] == 2
+
+
+def test_an_empty_directory_has_nothing_to_summarise(tmp_path):
+    with pytest.raises(FileNotFoundError, match="no report"):
+        load_runs(tmp_path)
