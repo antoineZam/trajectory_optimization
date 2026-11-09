@@ -260,7 +260,11 @@ class LapEvaluationCallback(BaseCallback):
         super().__init__()
         cfg = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": False})
         self._envs = [RacingEnv(track, spec, cfg, enable_telemetry=False) for track in tracks]
-        self._references = {track.name: reference_lap(spec, track).time for track in tracks}
+        # The lap leaves the line at min_speed, and so does its reference.
+        self._references = {
+            track.name: reference_lap(spec, track, start_speed=cfg.min_speed).time
+            for track in tracks
+        }
         self.eval_freq = eval_freq
         self.save_dir = save_dir
         self._next_evaluation = eval_freq
@@ -694,7 +698,7 @@ def train_and_export(
         np.save(destination, traj)
         trajectories[track.name] = traj
 
-        reference = reference_lap(spec, track)
+        reference = reference_lap(spec, track, start_speed=float(traj[0, 2]))
         report = lap_report(spec, track, traj, lap_completed, checkpoints_hit, num_checkpoints,
                             RLConfig.from_dict(env_cfg).dt, reference)
         reports.append(report)

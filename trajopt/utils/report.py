@@ -82,9 +82,9 @@ def lap_report(
 ) -> LapReport:
     """Measure an exported run against the circuit's reference lap.
 
-    The exported lap starts on the line at the environment's `min_speed`,
-    where the reference is a flying lap, so a few seconds of the gap are the
-    standing start.
+    The exported lap leaves the line at the environment's `min_speed`, so the
+    reference it is measured against starts there too: against a flying lap,
+    1.5 to 11 % of the gap would be the standing start.
 
     Args:
         spec: Vehicle specification the policy was trained for.
@@ -94,12 +94,13 @@ def lap_report(
         checkpoints: Checkpoints it reached.
         num_checkpoints: Checkpoints around the lap.
         dt: Control step (s).
-        reference: The circuit's reference lap, computed if not given.
+        reference: The circuit's reference lap from the run's start speed,
+            computed if not given.
 
     Returns:
         The report.
     """
-    reference = reference or reference_lap(spec, track)
+    reference = reference or reference_lap(spec, track, start_speed=float(trajectory[0, 2]))
     lap_time = len(trajectory) * dt if lap_completed else None
     distance = centerline_distance(track, trajectory[:, :2])
     return LapReport(
@@ -130,13 +131,16 @@ def plot_speed_profile(
     """
     driven = centerline_distance(track, trajectory[:, :2])
     optimal = centerline_distance(track, reference.profile.points)
-    order = np.argsort(optimal % track.lap_length)
+    # A flying lap is drawn round from the line; one from a standing start
+    # ends where it began, a lap length on, not back at zero.
+    along = optimal % track.lap_length if reference.profile.flying else optimal - optimal[0]
+    order = np.argsort(along)
 
     # A bare Figure draws to file without pyplot, so whatever backend the
     # caller shows its own plots on is left alone.
     fig = Figure(figsize=(12, 4))
     ax = fig.subplots()
-    ax.plot((optimal % track.lap_length)[order], reference.profile.speed[order] * 3.6,
+    ax.plot(along[order], reference.profile.speed[order] * 3.6,
             label=f"quasi-static reference, {reference.time:.2f} s", linewidth=1.0)
     ax.plot(driven - driven[0], trajectory[:, 2] * 3.6, label="exported run", linewidth=1.5)
     ax.set_xlim(0.0, max(track.lap_length, driven[-1] - driven[0]))
@@ -170,8 +174,8 @@ def write_report(reports: list[LapReport], directory: Path) -> tuple[Path, Path]
         "# Exported laps",
         "",
         f"{len(completed)}/{len(reports)} circuits lapped from the start line. Gaps are "
-        "to the quasi-static lap on the minimum-curvature line, a flying lap: part "
-        "of each is the standing start.",
+        "to the quasi-static lap on the minimum-curvature line, from the same "
+        "standing start.",
         "",
         "| Circuit | Length | Lap | Checkpoints | Lap time | Reference | Gap | Top speed |",
         "|---|---|---|---|---|---|---|---|",

@@ -57,6 +57,21 @@ def test_a_completed_lap_is_measured_against_the_reference(
     assert (tmp_path / "speed.png").stat().st_size > 10_000
 
 
+def test_a_run_is_measured_from_its_own_start(env: RacingEnv, vehicle_spec: VehicleSpec, tmp_path):
+    """The export's lap leaves the line at min_speed; a flying reference would
+    count the standing start as driving."""
+    trajectory, checkpoints = _reference_run(env)
+    report = lap_report(vehicle_spec, env.track, trajectory, True, checkpoints,
+                        env.num_checkpoints, env.cfg.dt)
+
+    standing = reference_lap(vehicle_spec, env.track, start_speed=env.cfg.min_speed)
+    assert report.reference_s == pytest.approx(standing.time)
+    assert report.reference_s > reference_lap(vehicle_spec, env.track).time
+
+    plot_speed_profile(env.track, trajectory, standing, tmp_path / "speed.png")
+    assert (tmp_path / "speed.png").stat().st_size > 10_000
+
+
 def test_the_report_is_written_for_scripts_and_people(vehicle_spec: VehicleSpec, track, tmp_path):
     trajectory = np.column_stack([track.interpolated_centerline[:300], np.full(300, 20.0)])
     report = lap_report(vehicle_spec, track, trajectory, False, 1, 4, 0.05)
