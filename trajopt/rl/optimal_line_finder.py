@@ -571,7 +571,8 @@ def train_and_export(
         n_envs: (Legacy) Override number of environments.
 
     Returns:
-        Exported trajectory per track name, each an (N, 3) array of x, y, speed.
+        Exported trajectory per track name, each an (N, 3) array of x, y,
+        speed, the held-out circuits included.
     """
     # Build training config
     if training_cfg is None:
@@ -666,12 +667,12 @@ def train_and_export(
 
     callbacks: list[BaseCallback] = [PhysicsHealthCallback(), LapMetricsCallback()]
     held_out_paths = [path for path in eval_track_paths if path not in paths]
+    held_out = load_tracks(held_out_paths, arc_step) if held_out_paths else []
     evaluation = None
     if cfg.eval_freq > 0:
         evaluation = LapEvaluationCallback(
             tracks, spec, env_cfg, eval_freq=cfg.eval_freq,
-            save_dir=os.path.join(model_dir, "best"),
-            held_out=load_tracks(held_out_paths, arc_step) if held_out_paths else (),
+            save_dir=os.path.join(model_dir, "best"), held_out=held_out,
         )
         callbacks.append(evaluation)
     if cfg.save_freq > 0:
@@ -717,10 +718,15 @@ def train_and_export(
                 obs_rms = pickle.load(handle).obs_rms
         print(f"\nExporting the best evaluated policy, kept in {evaluation.best_model_path}")
 
-    print(f"\nExporting a racing line on each of the {len(tracks)} track(s)...")
+    # The held-out circuits too: what the policy does on a circuit it has
+    # never seen is the generalisation the multi-circuit training is for.
+    circuits = [(path, track, False) for path, track in zip(paths, tracks, strict=True)]
+    circuits += [(path, track, True) for path, track in zip(held_out_paths, held_out, strict=True)]
+    print(f"\nExporting a racing line on each of the {len(circuits)} track(s), "
+          f"{len(held_out)} of them held out of training...")
     trajectories: dict[str, np.ndarray] = {}
     reports: list[LapReport] = []
-    for track_path, track in zip(paths, tracks, strict=True):
+    for track_path, track, unseen in circuits:
         traj, lap_completed, checkpoints_hit, num_checkpoints = _export_best_lap(
             model=model,
             track_path=track_path,
@@ -733,14 +739,16 @@ def train_and_export(
             clip_obs=clip_obs,
         )
 
-        destination = _trajectory_path(out_path, track.name, single=len(tracks) == 1)
+        destination = _trajectory_path(
+            out_path, track.name, single=len(tracks) == 1 and not unseen
+        )
         destination.parent.mkdir(parents=True, exist_ok=True)
         np.save(destination, traj)
         trajectories[track.name] = traj
 
         reference = reference_lap(spec, track, start_speed=float(traj[0, 2]))
         report = lap_report(spec, track, traj, lap_completed, checkpoints_hit, num_checkpoints,
-                            RLConfig.from_dict(env_cfg).dt, reference)
+                            RLConfig.from_dict(env_cfg).dt, reference, held_out=unseen)
         reports.append(report)
         print(f"  {track.name:22s} {len(traj):5d} points, {report.status()} -> {destination}")
         if report_dir is not None:

@@ -83,3 +83,15 @@ def test_the_report_is_written_for_scripts_and_people(vehicle_spec: VehicleSpec,
     assert "0/1 circuits lapped" in markdown
     assert "| oval |" in markdown
     assert report.status() == f"1/4 checkpoints, {report.distance_m:.0f} m"
+
+
+def test_held_out_circuits_are_reported_apart(vehicle_spec: VehicleSpec, track, tmp_path):
+    trajectory = np.column_stack([track.interpolated_centerline[:300], np.full(300, 20.0)])
+    trained = lap_report(vehicle_spec, track, trajectory, False, 1, 4, 0.05)
+    unseen = lap_report(vehicle_spec, track, trajectory, False, 1, 4, 0.05, held_out=True)
+
+    _, markdown_path = write_report([trained, unseen], tmp_path)
+
+    markdown = markdown_path.read_text(encoding="utf-8")
+    assert "0/1 circuits lapped from the start line, and 0/1 of those held out" in markdown
+    assert "| oval (held out) |" in markdown

@@ -36,6 +36,7 @@ class LapReport:
     gap_pct: float | None
     top_speed_mps: float
     mean_speed_mps: float
+    held_out: bool = False
 
     def status(self) -> str:
         """The run in one line."""
@@ -79,6 +80,7 @@ def lap_report(
     num_checkpoints: int,
     dt: float,
     reference: ReferenceLap | None = None,
+    held_out: bool = False,
 ) -> LapReport:
     """Measure an exported run against the circuit's reference lap.
 
@@ -96,6 +98,7 @@ def lap_report(
         dt: Control step (s).
         reference: The circuit's reference lap from the run's start speed,
             computed if not given.
+        held_out: Whether the policy never trained on the circuit.
 
     Returns:
         The report.
@@ -115,6 +118,7 @@ def lap_report(
         gap_pct=None if lap_time is None else gap_to_reference(lap_time, reference.time),
         top_speed_mps=float(np.max(trajectory[:, 2])),
         mean_speed_mps=float(np.mean(trajectory[:, 2])),
+        held_out=held_out,
     )
 
 
@@ -169,13 +173,22 @@ def write_report(reports: list[LapReport], directory: Path) -> tuple[Path, Path]
         json.dumps([asdict(report) for report in reports], indent=2) + "\n", encoding="utf-8"
     )
 
-    completed = [r for r in reports if r.lap_completed]
+    trained = [r for r in reports if not r.held_out]
+    unseen = [r for r in reports if r.held_out]
+    summary = (
+        f"{sum(r.lap_completed for r in trained)}/{len(trained)} circuits lapped from the "
+        "start line"
+    )
+    if unseen:
+        summary += (
+            f", and {sum(r.lap_completed for r in unseen)}/{len(unseen)} of those held out "
+            "of training"
+        )
     lines = [
         "# Exported laps",
         "",
-        f"{len(completed)}/{len(reports)} circuits lapped from the start line. Gaps are "
-        "to the quasi-static lap on the minimum-curvature line, from the same "
-        "standing start.",
+        f"{summary}. Gaps are to the quasi-static lap on the minimum-curvature line, "
+        "from the same standing start.",
         "",
         "| Circuit | Length | Lap | Checkpoints | Lap time | Reference | Gap | Top speed |",
         "|---|---|---|---|---|---|---|---|",
@@ -183,8 +196,9 @@ def write_report(reports: list[LapReport], directory: Path) -> tuple[Path, Path]
     for r in reports:
         lap_time = f"{r.lap_time_s:.2f} s" if r.lap_time_s is not None else "-"
         gap = f"{r.gap_pct:+.1f} %" if r.gap_pct is not None else "-"
+        name = f"{r.track} (held out)" if r.held_out else r.track
         lines.append(
-            f"| {r.track} | {r.length_m:.0f} m | {'yes' if r.lap_completed else 'no'} | "
+            f"| {name} | {r.length_m:.0f} m | {'yes' if r.lap_completed else 'no'} | "
             f"{r.checkpoints}/{r.num_checkpoints} | {lap_time} | {r.reference_s:.2f} s | "
             f"{gap} | {r.top_speed_mps * 3.6:.0f} km/h |"
         )

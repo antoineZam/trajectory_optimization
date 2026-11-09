@@ -198,14 +198,15 @@ def mode_optimize(cfg: DictConfig, run_dir: Path) -> None:
         report_dir=str(run_dir),
     )
 
-    plot_exported_laps(track_paths, trajectories)
+    held_out = [path for path in eval_track_paths if path not in track_paths]
+    plot_exported_laps(track_paths + held_out, trajectories)
 
 
 def plot_exported_laps(track_paths: list[str], trajectories: dict) -> None:
     """Show each exported lap on the track it was driven on.
 
     Args:
-        track_paths: The track files that were trained on, in order.
+        track_paths: The track files driven, in order.
         trajectories: Exported trajectory per track name.
     """
     columns = min(3, len(track_paths))
