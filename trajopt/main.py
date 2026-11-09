@@ -91,10 +91,10 @@ def resolve_training_tracks(cfg: DictConfig) -> list[str]:
 
 
 def resolve_eval_tracks(cfg: DictConfig) -> list[str]:
-    """The circuits the policy is evaluated on as it trains.
+    """The circuits the policy is evaluated on as it trains, besides the training ones.
 
-    `paths.eval_tracks` takes the same forms as `paths.tracks`; null means no
-    evaluation during training.
+    `paths.eval_tracks` takes the same forms as `paths.tracks`; null means the
+    training circuits alone.
 
     Args:
         cfg: The resolved Hydra config.

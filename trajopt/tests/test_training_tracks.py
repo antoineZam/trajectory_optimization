@@ -298,6 +298,49 @@ def test_a_worse_evaluation_does_not_replace_the_best_policy(track, vehicle_spec
     assert len(saved) == 1, "the lapping policy must stay the best"
 
 
+def test_held_out_circuits_are_logged_apart_and_choose_nothing(
+    track, vehicle_spec, tmp_path
+):
+    """The best policy is the best on the training circuits, which the export drives.
+
+    Chosen by how much of two unseen circuits it covered, the exported policy
+    was one that no longer lapped those it trained on.
+    """
+    from dataclasses import replace
+
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10,
+                                     save_dir=str(tmp_path),
+                                     held_out=[replace(track, name="unseen")])
+    model, recorded, saved = _evaluation_model(lambda: np.zeros(2))
+    callback.init_callback(model)  # type: ignore[arg-type]
+    lap = {"lap_completed": True, "checkpoint_share": 1.0, "lap_time": 30.0}
+    crash = {"lap_completed": False, "checkpoint_share": 0.5}
+    lapped = {"oval"}
+    callback._drive = lambda env, _: lap if env.track.name in lapped else crash  # type: ignore[method-assign]
+
+    callback.evaluate()
+    assert recorded["eval/completion_rate"] == 1.0
+    assert recorded["eval/held_out/completion_rate"] == 0.0
+    assert recorded["eval/unseen/checkpoint_share"] == 0.5
+    assert len(saved) == 1
+
+    # Lapping the unseen circuit instead of the trained one is no improvement.
+    lapped = {"unseen"}
+    callback.evaluate()
+    assert recorded["eval/completion_rate"] == 0.0
+    assert recorded["eval/held_out/completion_rate"] == 1.0
+    assert len(saved) == 1, "the held-out circuit must not choose the policy"
+
+
+def test_evaluation_needs_a_training_circuit(track, vehicle_spec):
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    with pytest.raises(ValueError, match="training circuits"):
+        LapEvaluationCallback([], vehicle_spec, None, eval_freq=10, held_out=[track])
+
+
 def test_evaluation_runs_every_eval_freq_steps(track, vehicle_spec):
     from rl.optimal_line_finder import LapEvaluationCallback
 
