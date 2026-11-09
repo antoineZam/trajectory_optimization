@@ -160,25 +160,36 @@ budget.
 **Mesure** : TensorBoard reçoit, par rollout, le taux de tours complets, la
 part de checkpoints, le temps au tour et la cause de fin des épisodes
 (`laps/*`), la santé de la physique (`physics/*`) et, tous les `eval_freq`
-pas, un tour déterministe sur chaque circuit d'évaluation, son écart à la
-référence quasi statique (`eval/*`). La meilleure politique évaluée est gardée
-dans `saved_model/best/` et c'est elle qui est exportée.
+pas, un tour déterministe depuis la ligne sur chaque circuit d'entraînement et
+chaque circuit tenu à l'écart, avec son écart à la référence quasi statique
+(`eval/*` pour les premiers, `eval/held_out/*` pour les seconds). La meilleure
+politique **sur les circuits d'entraînement** est gardée dans
+`saved_model/best/` et c'est elle qui est exportée ; les circuits tenus à
+l'écart mesurent la généralisation et ne choisissent rien. Choisie sur deux
+circuits inconnus qu'elle ne bouclait pas, d'après la part qu'elle en
+parcourait, la politique exportée le 27-10 ne bouclait plus l'un des circuits
+sur lesquels elle s'entraînait, que la dernière politique bouclait.
 
 À la fin d'un entraînement, l'export conduit un tour depuis la ligne sur
-chaque circuit et écrit dans le répertoire Hydra du lancement un **rapport par
-circuit** : `report.md` et `report.json` (tour complet, checkpoints, temps au
-tour, temps de référence, écart, vitesse de pointe) et une figure
-`speed_<circuit>.png` qui superpose la vitesse du tour exporté et celle de la
-référence le long de la ligne médiane — c'est là qu'on voit où le temps se
-perd. Les composantes de la récompense (progression, temps, bords, jalons,
-pénalité de fin) sont aussi enregistrées pas à pas dans la télémétrie.
+chaque circuit, ceux tenus à l'écart compris, et écrit dans le répertoire
+Hydra du lancement un **rapport par circuit** : `report.md` et `report.json`
+(tour complet, checkpoints, temps au tour, temps de référence, écart, vitesse
+de pointe) et une figure `speed_<circuit>.png` qui superpose la vitesse du
+tour exporté et celle de la référence le long de la ligne médiane — c'est là
+qu'on voit où le temps se perd. Les composantes de la récompense (progression,
+temps, bords, jalons, pénalité de fin) sont aussi enregistrées pas à pas dans
+la télémétrie.
 
-Une conclusion demande plusieurs graines ; avec un répertoire de sortie par
-lancement pour qu'elles ne s'écrasent pas :
+Une conclusion demande plusieurs graines : deux entraînements de même
+configuration et de même graine, à un changement de physique minime près, ont
+fini l'un à 85 % de tours bouclés, l'autre à 50 %. Avec un répertoire
+de sortie par lancement pour qu'elles ne s'écrasent pas, puis un compte rendu
+par circuit sur toutes les graines (`aggregate.md`, `aggregate.json`) :
 
 ```bash
 poetry run python main.py --multirun training.seed=0,1,2 \
     'paths.optimal_trajectory=${hydra:runtime.output_dir}/optimal_traj.npy'
+poetry run python -m utils.report multirun/<date>/<heure>
 ```
 
 ## Référence d'optimalité
@@ -201,7 +212,10 @@ des bords, de façon à minimiser la somme des carrés des courbures (programme
 quadratique sous contraintes de boîte, résolu par Newton projeté). Le temps
 quasi statique est optimiste pour sa ligne (pilote parfait, aucun transitoire)
 et la ligne à courbure minimale n'est pas tout à fait la plus rapide : c'est un
-ordre de grandeur fiable de ce que le simulateur permet, pas un record.
+ordre de grandeur fiable de ce que le simulateur permet, pas un record. Le
+compromis classique avec la ligne la plus courte (Braghin et al., 2008) ne
+l'améliore pas pour cette voiture : à tous les poids essayés, il est plus lent
+sur l'ovale, Brands Hatch, le Red Bull Ring, Monza et Monaco.
 
 | Circuit | Longueur | Ligne médiane | Ligne à courbure min. | Gain |
 |---|---|---|---|---|
@@ -227,10 +241,13 @@ Ces temps sont versionnés dans `data/reference_laps.json` et recalculés par
 poetry run python -m utils.lap_sim   # réécrit data/reference_laps.json
 ```
 
-L'export d'un entraînement indique pour chaque tour complet son **écart à la
-référence** en pourcentage, calculé pour la voiture entraînée. Le tour exporté
-part arrêté ou presque (`min_speed`), la référence est un tour lancé : une
-partie de l'écart est le départ.
+Le tableau donne des tours lancés. Un tour de l'environnement, lui, part de
+la ligne à `min_speed` (5 m/s) : l'évaluation et l'export le mesurent contre
+la référence **partie de la même vitesse** (`reference_lap(...,
+start_speed=...)`), qui ne s'arrête pas avant la ligne d'arrivée. Ce départ
+coûte de 1,9 s (Spa, 1,5 %) à 5,9 s (Indianapolis, 10,8 %) ; mesuré contre un
+tour lancé, il passait pour du pilotage, et l'objectif de 5 % sur l'ovale
+était hors d'atteinte.
 
 ## Modèle véhicule
 
