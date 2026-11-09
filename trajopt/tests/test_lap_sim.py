@@ -107,6 +107,43 @@ def test_the_profile_respects_cornering_and_braking(vehicle_spec: VehicleSpec, t
     ), "the lap time must be the profile's own"
 
 
+def test_a_standing_start_leaves_the_line_slower_and_ends_on_it(
+    vehicle_spec: VehicleSpec, track: Track
+):
+    """The lap the export drives: from the start speed, timed back to the line."""
+    flying = speed_profile(vehicle_spec, track.interpolated_centerline)
+    standing = speed_profile(vehicle_spec, track.interpolated_centerline, start_speed=5.0)
+
+    assert standing.speed[0] == 5.0
+    assert np.allclose(standing.points[-1], standing.points[0]), "the finish is the start line"
+    # Nothing after the line to brake for: it is crossed as on a flying lap.
+    assert standing.speed[-1] == pytest.approx(flying.speed[0], rel=1e-6)
+    assert standing.lap_time > flying.lap_time + 1.0
+    assert standing.lap_time == pytest.approx(
+        np.sum(standing.step / standing.speed[:-1]), rel=0.01
+    ), "the lap time must be the profile's own, finish included once"
+
+
+def test_a_standing_start_is_flying_once_up_to_speed(vehicle_spec: VehicleSpec, track: Track):
+    """Past the acceleration away from the line, the two laps are the same profile."""
+    flying = speed_profile(vehicle_spec, track.interpolated_centerline)
+    standing = speed_profile(vehicle_spec, track.interpolated_centerline, start_speed=5.0)
+
+    caught_up = int(np.argmax(standing.speed[:-1] >= flying.speed - 1e-9))
+    assert 0 < caught_up < len(flying.speed) // 2
+    assert np.allclose(standing.speed[caught_up:-1], flying.speed[caught_up:])
+
+
+def test_the_reference_lap_can_start_like_the_export(vehicle_spec: VehicleSpec, track: Track):
+    flying = reference_lap(vehicle_spec, track)
+    standing = reference_lap(vehicle_spec, track, start_speed=5.0)
+
+    assert standing.start_speed == 5.0 and flying.start_speed is None
+    assert standing.time > flying.time
+    assert standing.centerline_time > flying.centerline_time
+    assert np.array_equal(standing.racing_line, flying.racing_line)
+
+
 def test_curvature_of_a_circle_is_one_over_its_radius():
     radius = 50.0
     angles = np.linspace(0.0, 2.0 * np.pi, 20000, endpoint=False)

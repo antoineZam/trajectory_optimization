@@ -14,7 +14,8 @@ What it leaves out makes it optimistic for the line it is given: no
 transients -- yaw, the chassis lag, the steering -- and a perfect driver. A
 line other than the fastest makes it pessimistic. On the minimum-curvature
 line it is a fair estimate of what the simulator allows, which is what
-`reference_lap` reports.
+`reference_lap` reports: as a flying lap, or from the standing start a lap
+of the environment begins with.
 """
 from __future__ import annotations
 
@@ -56,7 +57,11 @@ CURVATURE_SMOOTHING_M = 5.0
 
 @dataclass(frozen=True)
 class SpeedProfile:
-    """The fastest speed at each sample of a closed line.
+    """The fastest speed at each sample of a closed line, driven once round.
+
+    A flying lap is closed: it crosses the line at the speed it left it, and
+    the last sample leads back to the first. A lap from a standing start is
+    not: its last sample repeats the first, at the speed the lap finishes at.
 
     Attributes:
         points: The line, resampled `step` apart, shape (N, 2).
@@ -64,6 +69,7 @@ class SpeedProfile:
         corner_speed: The cornering cap alone (m/s).
         speed: The speed once acceleration and braking are accounted for (m/s).
         step: Arc length between consecutive samples (m).
+        flying: Whether the lap is a flying one.
     """
 
     points: np.ndarray
@@ -71,6 +77,7 @@ class SpeedProfile:
     corner_speed: np.ndarray
     speed: np.ndarray
     step: float
+    flying: bool = True
 
     @property
     def distance(self) -> np.ndarray:
@@ -79,9 +86,10 @@ class SpeedProfile:
 
     @property
     def lap_time(self) -> float:
-        """Time to cover the closed line at this profile (s)."""
-        following = np.roll(self.speed, -1)
-        return float(np.sum(2.0 * self.step / (self.speed + following)))
+        """Time to cover the line once round at this profile (s)."""
+        following = np.roll(self.speed, -1) if self.flying else self.speed[1:]
+        speed = self.speed if self.flying else self.speed[:-1]
+        return float(np.sum(2.0 * self.step / (speed + following)))
 
 
 @dataclass(frozen=True)
@@ -93,12 +101,14 @@ class ReferenceLap:
         racing_line_time: Lap time on the minimum-curvature line (s).
         racing_line: The minimum-curvature line's vertices, shape (N, 2).
         profile: The speed profile along the racing line.
+        start_speed: None for flying laps, else the speed both leave the line at (m/s).
     """
 
     centerline_time: float
     racing_line_time: float
     racing_line: np.ndarray
     profile: SpeedProfile
+    start_speed: float | None = None
 
     @property
     def time(self) -> float:
@@ -258,13 +268,17 @@ def _braked(spec: VehicleSpec, speed: float, curvature: float, step: float) -> f
     return math.sqrt(speed * speed + 2.0 * decel * step)
 
 
-def speed_profile(spec: VehicleSpec, line: np.ndarray, step: float = 1.0) -> SpeedProfile:
+def speed_profile(
+    spec: VehicleSpec, line: np.ndarray, step: float = 1.0, start_speed: float | None = None
+) -> SpeedProfile:
     """The fastest speed profile around a closed line.
 
     Args:
         spec: Vehicle specification.
         line: The line's vertices, shape (N, 2), closed implicitly.
         step: Arc length between the samples the profile is computed on (m).
+        start_speed: None for a flying lap; otherwise the lap leaves the
+            line's first vertex at this speed (m/s) and is timed back to it.
 
     Returns:
         The profile, its lap time included.
@@ -278,16 +292,24 @@ def speed_profile(spec: VehicleSpec, line: np.ndarray, step: float = 1.0) -> Spe
     caps = _cornering_caps(spec, curvature)
     count = len(caps)
 
-    # Each pass runs twice round the lap, so it enters the start line at the
-    # speed the end of the lap leaves it with.
+    if start_speed is None:
+        # Each pass runs twice round the lap, so it enters the start line at
+        # the speed the end of the lap leaves it with.
+        ahead = [(k % count, (k + 1) % count) for k in range(2 * count)]
+    else:
+        # The lap ends on the line, with no next corner to brake for: the
+        # start is repeated at the end as the finish, and neither pass wraps.
+        points, curvature, caps = (np.concatenate([a, a[:1]]) for a in (points, curvature, caps))
+        ahead = [(k, k + 1) for k in range(count)]
+
     forward = caps.copy()
-    for k in range(2 * count):
-        i, j = k % count, (k + 1) % count
+    if start_speed is not None:
+        forward[0] = min(caps[0], start_speed)
+    for i, j in ahead:
         reachable = _accelerated(spec, float(forward[i]), float(curvature[i]), spacing)
         forward[j] = min(caps[j], reachable)
     backward = caps.copy()
-    for k in range(2 * count):
-        j, i = (-k) % count, (-k - 1) % count
+    for i, j in reversed(ahead):
         reachable = _braked(spec, float(backward[j]), float(curvature[j]), spacing)
         backward[i] = min(caps[i], reachable)
 
@@ -297,6 +319,7 @@ def speed_profile(spec: VehicleSpec, line: np.ndarray, step: float = 1.0) -> Spe
         corner_speed=caps,
         speed=np.minimum(forward, backward),
         step=spacing,
+        flying=start_speed is None,
     )
 
 
@@ -390,16 +413,21 @@ def minimum_curvature_line(track: Track, margin: float, step: float = 5.0) -> np
     return line
 
 
-def reference_lap(spec: VehicleSpec, track: Track, step: float = 1.0) -> ReferenceLap:
+def reference_lap(
+    spec: VehicleSpec, track: Track, step: float = 1.0, start_speed: float | None = None
+) -> ReferenceLap:
     """A circuit's quasi-static lap on its centerline and on its minimum-curvature line.
 
     The racing line keeps a margin of the car's half width plus half a metre
     from each edge, so all four wheels stay on with room for the dynamics.
+    Both lines begin abreast of the centerline's first point, the start line.
 
     Args:
         spec: Vehicle specification.
         track: The circuit.
         step: Arc length between the samples of the speed profiles (m).
+        start_speed: None for flying laps; otherwise both laps leave the start
+            line at this speed (m/s), as the export's lap does.
 
     Returns:
         Both lap times and the racing line.
@@ -411,12 +439,15 @@ def reference_lap(spec: VehicleSpec, track: Track, step: float = 1.0) -> Referen
         width=track.width,
         interpolation_resolution=len(resample_closed(racing_line, step)),
     ).interpolated_centerline
-    profile = speed_profile(spec, smooth_line, step)
+    profile = speed_profile(spec, smooth_line, step, start_speed)
     return ReferenceLap(
-        centerline_time=speed_profile(spec, track.interpolated_centerline, step).lap_time,
+        centerline_time=speed_profile(
+            spec, track.interpolated_centerline, step, start_speed
+        ).lap_time,
         racing_line_time=profile.lap_time,
         racing_line=racing_line,
         profile=profile,
+        start_speed=start_speed,
     )
 
 
