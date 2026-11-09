@@ -46,8 +46,9 @@ coverage.xml
 # Trajectory Optimization - Data & outputs
 # =============================================================================
 
-# Hydra run outputs (generated on every run)
+# Hydra run outputs (generated on every run), and those of --multirun sweeps
 trajopt/outputs/
+trajopt/multirun/
 
 # Trained trajectories and data arrays
 *.npy
