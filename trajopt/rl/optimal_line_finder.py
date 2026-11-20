@@ -104,9 +104,9 @@ class TrainingConfig:
     clip_obs: float = 10.0
     clip_reward: float = 10.0
 
-    # How each episode's circuit is drawn: "uniform", or "failure" to draw the
-    # circuits the policy fails on more often -- see TrackSamplingCallback.
-    track_sampling: str = "uniform"
+    # How each episode's circuit is drawn: "failure" to draw the circuits the
+    # policy fails on more often -- see TrackSamplingCallback -- or "uniform".
+    track_sampling: str = "failure"
     track_sampling_floor: float = 0.25   # a lapped circuit's weight, a failed one's being 1
     track_sampling_window: int = 20      # a circuit's latest episodes its lap rate is taken over
 

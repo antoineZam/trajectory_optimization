@@ -39,11 +39,12 @@ env:
 
 # Less verbose logging
 verbose: 1
-# How each episode's circuit is drawn on a multi-circuit run: uniform, or
-# failure to draw the circuits the policy fails on more often (a lapped one
-# weighs track_sampling_floor, one never lapped 1, over each circuit's latest
-# track_sampling_window episodes).
-track_sampling: uniform
+# How each episode's circuit is drawn on a multi-circuit run: failure to draw
+# the circuits the policy fails on more often (a lapped one weighs
+# track_sampling_floor, one never lapped 1, over each circuit's latest
+# track_sampling_window episodes), or uniform. On three seeds of `easy`, failure
+# ended training at 0.80-0.89 laps per episode where uniform ended at 0.52-0.61.
+track_sampling: failure
 track_sampling_floor: 0.25
 track_sampling_window: 20
 
