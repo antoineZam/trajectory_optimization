@@ -181,7 +181,11 @@ Hydra du lancement un **rapport par circuit** : `report.md` et `report.json`
 (tour complet, checkpoints, temps au tour, temps de référence, écart, vitesse
 de pointe) et une figure `speed_<circuit>.png` qui superpose la vitesse du
 tour exporté et celle de la référence le long de la ligne médiane — c'est là
-qu'on voit où le temps se perd. Les composantes de la récompense (progression,
+qu'on voit où le temps se perd. La figure de tous les tours exportés,
+`exported_laps.png`, y est enregistrée aussi ; elle ne s'ouvre dans une
+fenêtre que pour un lancement seul, parce qu'une fenêtre bloque le processus
+jusqu'à sa fermeture (`show_plots=false` pour un lancement sans surveillance,
+jamais sous `--multirun`). Les composantes de la récompense (progression,
 temps, bords, jalons, pénalité de fin) sont aussi enregistrées pas à pas dans
 la télémétrie.
 
