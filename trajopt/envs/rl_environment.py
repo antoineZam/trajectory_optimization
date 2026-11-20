@@ -246,6 +246,9 @@ class RacingEnv(gym.Env):
         if not self.tracks:
             raise ValueError("RacingEnv needs at least one track")
         self.track = self.tracks[0]
+        # How likely each circuit is to be drawn at reset; None draws them
+        # evenly. Set from the training loop, see `set_track_weights`.
+        self._track_weights: np.ndarray | None = None
         # Not `self.spec`: gym.Env reserves that for its registration EnvSpec,
         # and wrappers read it as one.
         self.vehicle_spec = veh_spec
@@ -811,6 +814,27 @@ class RacingEnv(gym.Env):
             rpm=2000.0,
         )
 
+    def set_track_weights(self, weights: Sequence[float] | None) -> None:
+        """Set how likely each circuit is to be drawn at the next resets.
+
+        Args:
+            weights: One non-negative weight per circuit, in `self.tracks`
+                order, not all zero; they need not sum to one. None draws the
+                circuits evenly again.
+
+        Raises:
+            ValueError: If the weights do not fit the circuits.
+        """
+        if weights is None:
+            self._track_weights = None
+            return
+        array = np.asarray(weights, dtype=float)
+        if array.shape != (len(self.tracks),):
+            raise ValueError(f"{len(self.tracks)} circuits, {array.size} weights")
+        if not np.all(np.isfinite(array)) or np.any(array < 0) or array.sum() <= 0:
+            raise ValueError(f"weights must be non-negative and not all zero, got {weights}")
+        self._track_weights = array / array.sum()
+
     def reset(
         self,
         seed: int | None = None,
@@ -822,7 +846,11 @@ class RacingEnv(gym.Env):
         # Draw this episode's circuit. The step budget goes with it: it is a
         # number of laps, and the tracks differ in length by a factor of four.
         if len(self.tracks) > 1:
-            self.track = self.tracks[int(self.np_random.integers(len(self.tracks)))]
+            if self._track_weights is None:
+                index = int(self.np_random.integers(len(self.tracks)))
+            else:
+                index = int(self.np_random.choice(len(self.tracks), p=self._track_weights))
+            self.track = self.tracks[index]
             self.max_steps = self._resolve_max_steps()
             self.num_checkpoints = self._resolve_num_checkpoints()
 
@@ -949,6 +977,7 @@ class RacingEnv(gym.Env):
         # Pass episode results to the callback via info dict
         info: dict[str, Any] = {}
         if terminated or truncated:
+            info["track"] = self.track.name
             info["checkpoints_hit"] = len(self.checkpoints_hit)
             info["lap_completed"] = self.lap_completed
             info["physics_clamps"] = dict(self.physics_events)

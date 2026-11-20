@@ -164,6 +164,35 @@ def test_several_tracks_are_drawn_across_episodes(track, vehicle_spec):
     assert seen == {t.name for t in tracks}
 
 
+def test_track_weights_choose_which_circuit_is_drawn(track, vehicle_spec):
+    """A circuit weighted to zero is never drawn; clearing the weights draws both again."""
+    from utils.track_library import build_track
+
+    other = build_track("brands_hatch_indy", arc_step=4.0)
+    env = RacingEnv(track=[track, other], veh_spec=vehicle_spec, enable_telemetry=False)
+
+    env.set_track_weights([0.0, 3.0])
+    drawn = set()
+    for episode in range(20):
+        env.reset(seed=episode)
+        drawn.add(env.track.name)
+    assert drawn == {other.name}
+
+    env.set_track_weights(None)
+    drawn = set()
+    for episode in range(20):
+        env.reset(seed=episode)
+        drawn.add(env.track.name)
+    assert drawn == {track.name, other.name}
+
+
+@pytest.mark.parametrize("weights", [[1.0], [1.0, -1.0], [0.0, 0.0], [1.0, float("nan")]])
+def test_track_weights_that_do_not_fit_are_rejected(track, vehicle_spec, weights):
+    env = RacingEnv(track=[track, track], veh_spec=vehicle_spec, enable_telemetry=False)
+    with pytest.raises(ValueError):
+        env.set_track_weights(weights)
+
+
 def test_an_empty_track_set_is_rejected(vehicle_spec):
     with pytest.raises(ValueError, match="at least one track"):
         RacingEnv(track=[], veh_spec=vehicle_spec, enable_telemetry=False)
@@ -653,6 +682,7 @@ def test_an_episode_reports_how_it_ended(env: RacingEnv):
             break
 
     assert info["outcome"] == "lap_completed"
+    assert info["track"] == env.track.name
     assert info["checkpoint_share"] == 1.0
     assert info["lap_time"] == pytest.approx(env.step_count * env.cfg.dt)
 
