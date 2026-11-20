@@ -238,8 +238,9 @@ class LapEvaluationCallback(BaseCallback):
 
     Training curves are noisy and the last policy is not the best one, so the
     best evaluated so far is saved apart, with its observation statistics:
-    most laps completed, then most checkpoints, then the smallest gap -- on
-    the training circuits, the ones the export drives. The held-out circuits
+    most laps completed, then most checkpoints, then the smallest mean gap
+    over the laps completed -- on the training circuits, the ones the export
+    drives. The held-out circuits
     say how the policy carries over and choose nothing: picked by the share
     of two unseen circuits it covered, without lapping either, the exported
     policy was one that no longer lapped those it trained on.
@@ -326,8 +327,10 @@ class LapEvaluationCallback(BaseCallback):
             summary += f" | held out: {_describe_laps(held_out)}"
         print(f"EVAL at {self.num_timesteps:,} steps: {summary}")
 
-        # Gaps only compare once every circuit is lapped.
-        score = (completion, share, -float(np.mean(gaps)) if completion == 1.0 else -np.inf)
+        # The gap breaks ties over the circuits lapped, even when one is not:
+        # left out, a policy stuck at the same corner of the other circuit kept
+        # its first evaluation -- a lap 137 % off -- through to the export.
+        score = (completion, share, -float(np.mean(gaps)) if gaps else -np.inf)
         if self.best_score is None or score > self.best_score:
             self.best_score = score
             if self.save_dir is not None:
