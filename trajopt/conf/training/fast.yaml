@@ -51,8 +51,10 @@ track_sampling_window: 20
 # The action std the run ends on, null to leave it to PPO: from
 # action_std_anneal_start (a share of the run) on, each action's std is held
 # under a cap falling geometrically to it. The export drives the policy's mean
-# action, and a policy trained under noise can rely on it to brake.
-action_std_final: null
+# action, and a policy trained under noise can rely on it to brake. On three
+# seeds of `easy`, with the failure draw, 0.05 took the exported laps from
+# +34.5 % to +24.8 % at Indianapolis, and the Red Bull Ring from 1/3 to 2/3.
+action_std_final: 0.05
 action_std_anneal_start: 0.5
 
 seed: 0

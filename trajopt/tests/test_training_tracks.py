@@ -433,7 +433,8 @@ def test_a_noise_schedule_that_cannot_work_is_rejected(total, final_std, start):
 def test_the_noise_schedule_is_read_from_the_config():
     from rl.optimal_line_finder import TrainingConfig
 
-    assert TrainingConfig.from_dict({}).action_std_final is None
+    assert TrainingConfig.from_dict({}).action_std_final == 0.05
+    assert TrainingConfig.from_dict({"action_std_final": None}).action_std_final is None
     cfg = TrainingConfig.from_dict({"action_std_final": 0.05, "action_std_anneal_start": 0.6})
     assert (cfg.action_std_final, cfg.action_std_anneal_start) == (0.05, 0.6)
 

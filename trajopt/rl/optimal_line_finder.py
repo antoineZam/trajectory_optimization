@@ -114,7 +114,7 @@ class TrainingConfig:
     # The action std the run ends on, or None to leave it to PPO; brought down
     # from `action_std_anneal_start` (a share of the run) on -- see
     # ActionNoiseAnnealCallback.
-    action_std_final: float | None = None
+    action_std_final: float | None = 0.05
     action_std_anneal_start: float = 0.5
 
     # Reproducibility: seeds PPO, the vec env and every env reset.
