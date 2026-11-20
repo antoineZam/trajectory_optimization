@@ -208,7 +208,12 @@ politique **sur les circuits d'entraînement** est gardée dans
 l'écart mesurent la généralisation et ne choisissent rien. Choisie sur deux
 circuits inconnus qu'elle ne bouclait pas, d'après la part qu'elle en
 parcourait, la politique exportée le 27-10 ne bouclait plus l'un des circuits
-sur lesquels elle s'entraînait, que la dernière politique bouclait.
+sur lesquels elle s'entraînait, que la dernière politique bouclait. Le
+classement : les tours bouclés, puis la part de checkpoints, puis l'écart
+moyen des tours bouclés, même quand un circuit ne l'est pas encore. Bloquée
+au même virage du Red Bull Ring à chaque évaluation, une politique gardait
+sinon sa première, à 100 000 pas, et exportait Indianapolis à +137 % quand
+les suivantes le bouclaient à +25 %.
 
 À la fin d'un entraînement, l'export conduit un tour depuis la ligne sur
 chaque circuit, ceux tenus à l'écart compris, et écrit dans le répertoire
