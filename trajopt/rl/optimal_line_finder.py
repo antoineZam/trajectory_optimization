@@ -16,6 +16,7 @@ import json
 import multiprocessing as mp
 import os
 import pickle
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +63,10 @@ DEFAULT_ARC_STEP = 1.0
 EXPORT_ATTEMPTS = 1
 
 
+# How a multi-circuit run draws each episode's circuit, see TrainingConfig.
+TRACK_SAMPLINGS = ("uniform", "failure")
+
+
 @dataclass
 class TrainingConfig:
     """Training configuration with sensible defaults.
@@ -99,6 +104,12 @@ class TrainingConfig:
     clip_obs: float = 10.0
     clip_reward: float = 10.0
 
+    # How each episode's circuit is drawn: "uniform", or "failure" to draw the
+    # circuits the policy fails on more often -- see TrackSamplingCallback.
+    track_sampling: str = "uniform"
+    track_sampling_floor: float = 0.25   # a lapped circuit's weight, a failed one's being 1
+    track_sampling_window: int = 20      # a circuit's latest episodes its lap rate is taken over
+
     # Reproducibility: seeds PPO, the vec env and every env reset.
     seed: int = 0
 
@@ -108,6 +119,13 @@ class TrainingConfig:
     log_interval: int = 1        # ROLLOUTS between SB3 log dumps (not steps)
     save_freq: int = 50_000      # Timesteps between intermediate checkpoints (0 = off)
     eval_freq: int = 50_000      # Timesteps between evaluation laps (0 = off)
+
+    def __post_init__(self) -> None:
+        if self.track_sampling not in TRACK_SAMPLINGS:
+            raise ValueError(
+                f"track_sampling={self.track_sampling!r}; "
+                f"expected one of {', '.join(TRACK_SAMPLINGS)}"
+            )
 
     @classmethod
     def from_dict(cls, config: dict[str, Any]) -> TrainingConfig:
@@ -121,6 +139,7 @@ class TrainingConfig:
             "gamma", "gae_lambda", "clip_range", "ent_coef", "vf_coef",
             "max_grad_norm", "verbose", "tensorboard_log", "log_interval",
             "save_freq", "eval_freq", "seed",
+            "track_sampling", "track_sampling_floor", "track_sampling_window",
         ]
         for field in direct_fields:
             if field in config:
@@ -223,6 +242,70 @@ class LapMetricsCallback(BaseCallback):
             self.logger.record("laps/lap_time", float(np.mean(self._lap_times)))
         for outcome, count in self._outcomes.items():
             self.logger.record(f"laps/ended_{outcome}", count / episodes)
+
+
+class TrackSamplingCallback(BaseCallback):
+    """Draw the circuits the policy fails on more often than those it laps.
+
+    An even draw gives every circuit the same number of episodes, not of
+    steps: an episode that laps runs a whole lap, one that fails ends at the
+    corner it missed. On `easy`, seed 0 lapped Indianapolis from 200 k steps
+    on and crashed at the Red Bull Ring's Wurth Kurve for the rest of the run,
+    so Indianapolis took about 70 % of the 2 M steps.
+
+    After every rollout, each circuit's weight becomes `floor + (1 - floor) x`
+    its failure rate over its latest `window` episodes, and every worker draws
+    from those weights; a circuit not yet driven counts as failed. The floor
+    keeps a lapped circuit in the draw, so that it is not forgotten. Logged
+    per circuit: `tracks/<name>/lap_rate` and `tracks/<name>/draw_share`.
+    """
+
+    def __init__(self, track_names: Sequence[str], floor: float = 0.25, window: int = 20):
+        """
+        Args:
+            track_names: The training circuits, in the order the envs hold them.
+            floor: A circuit lapped every time weighs this, one never lapped 1.
+            window: How many of a circuit's latest episodes its lap rate covers.
+
+        Raises:
+            ValueError: If the floor is outside (0, 1] or the window is empty.
+        """
+        super().__init__()
+        if not 0.0 < floor <= 1.0:
+            raise ValueError(f"floor must be in (0, 1], got {floor}")
+        if window < 1:
+            raise ValueError(f"window must hold an episode, got {window}")
+        self.track_names = list(track_names)
+        self.floor = floor
+        self._recent: dict[str, deque[bool]] = {
+            name: deque(maxlen=window) for name in self.track_names
+        }
+
+    def _on_step(self) -> bool:
+        for done, info in zip(self.locals["dones"], self.locals["infos"], strict=True):
+            if done and info.get("track") in self._recent:
+                self._recent[info["track"]].append(bool(info["lap_completed"]))
+        return True
+
+    def weights(self) -> list[float]:
+        """Each circuit's weight in the draw, from its recent lap rate."""
+        return [
+            self.floor + (1.0 - self.floor) * (1.0 - self.lap_rate(name))
+            for name in self.track_names
+        ]
+
+    def lap_rate(self, name: str) -> float:
+        """The share of a circuit's latest episodes that lapped; 0 before any."""
+        recent = self._recent[name]
+        return sum(recent) / len(recent) if recent else 0.0
+
+    def _on_rollout_end(self) -> None:
+        weights = self.weights()
+        self.training_env.env_method("set_track_weights", weights)
+        total = sum(weights)
+        for name, weight in zip(self.track_names, weights, strict=True):
+            self.logger.record(f"tracks/{name}/lap_rate", self.lap_rate(name))
+            self.logger.record(f"tracks/{name}/draw_share", weight / total)
 
 
 class LapEvaluationCallback(BaseCallback):
@@ -669,6 +752,11 @@ def train_and_export(
     os.makedirs(model_dir, exist_ok=True)
 
     callbacks: list[BaseCallback] = [PhysicsHealthCallback(), LapMetricsCallback()]
+    if cfg.track_sampling == "failure" and len(tracks) > 1:
+        callbacks.append(TrackSamplingCallback(
+            [track.name for track in tracks],
+            floor=cfg.track_sampling_floor, window=cfg.track_sampling_window,
+        ))
     held_out_paths = [path for path in eval_track_paths if path not in paths]
     held_out = load_tracks(held_out_paths, arc_step) if held_out_paths else []
     evaluation = None
@@ -944,6 +1032,8 @@ def _print_training_info(
     print("\nTRAINING CONFIGURATION:")
     print(f"  Timesteps: {cfg.timesteps:,}")
     print(f"  Parallel environments: {cfg.n_envs}")
+    if len(tracks) > 1:
+        print(f"  Circuit draw: {cfg.track_sampling}")
     print(f"  Steps per env per update: {cfg.n_steps}")
     print(f"  Batch size: {cfg.batch_size}")
     print(f"  Effective samples per update: {cfg.n_envs * cfg.n_steps:,}")

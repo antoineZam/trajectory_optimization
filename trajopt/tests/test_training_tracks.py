@@ -260,6 +260,93 @@ def test_lap_metrics_are_logged_per_rollout():
 
 
 
+def test_the_circuits_failed_on_are_drawn_more_often():
+    """Each circuit weighs floor + (1 - floor) x its recent failure rate, pushed to every worker."""
+    from types import SimpleNamespace
+
+    from rl.optimal_line_finder import TrackSamplingCallback
+
+    recorded: dict[str, float] = {}
+    pushed: list[tuple[str, list[float]]] = []
+    venv = SimpleNamespace(env_method=lambda name, weights: pushed.append((name, weights)))
+    model = SimpleNamespace(
+        num_timesteps=0,
+        logger=SimpleNamespace(record=lambda key, value: recorded.__setitem__(key, value)),
+        get_env=lambda: venv,
+    )
+    callback = TrackSamplingCallback(["oval", "ring", "unseen"], floor=0.25, window=4)
+    callback.init_callback(model)  # type: ignore[arg-type]
+
+    lap = {"track": "oval", "lap_completed": True}
+    crash = {"track": "ring", "lap_completed": False}
+    ring_lap = {"track": "ring", "lap_completed": True}
+    callback.on_rollout_start()
+    for dones, infos in (
+        ([True, True], [lap, crash]),
+        ([False, True], [{}, crash]),
+        ([True, True], [lap, ring_lap]),
+        ([False, True], [{}, crash]),
+    ):
+        callback.locals = {"dones": dones, "infos": infos}
+        callback.on_step()
+    callback.on_rollout_end()
+
+    # oval lapped 2/2, ring 1/4, unseen never driven: counted as failed
+    assert pushed == [("set_track_weights", [0.25, 0.25 + 0.75 * 0.75, 1.0])]
+    assert recorded["tracks/ring/lap_rate"] == 0.25
+    assert recorded["tracks/unseen/draw_share"] == pytest.approx(1.0 / (0.25 + 0.8125 + 1.0))
+
+
+def test_the_failure_rate_covers_a_circuits_latest_episodes_only():
+    from types import SimpleNamespace
+
+    from rl.optimal_line_finder import TrackSamplingCallback
+
+    callback = TrackSamplingCallback(["ring"], window=2)
+    model = SimpleNamespace(num_timesteps=0, logger=None, get_env=lambda: None)
+    callback.init_callback(model)  # type: ignore[arg-type]
+    callback.locals = {"dones": [True], "infos": [{"track": "ring", "lap_completed": False}]}
+    callback.on_step()
+    for _ in range(2):
+        callback.locals = {"dones": [True], "infos": [{"track": "ring", "lap_completed": True}]}
+        callback.on_step()
+
+    assert callback.lap_rate("ring") == 1.0
+
+
+def test_the_weights_reach_every_worker_through_its_wrappers(track, tmp_path):
+    """env_method passes VecNormalize, the vec env and Monitor to set the RacingEnv's draw."""
+    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+
+    from rl.optimal_line_finder import make_env_factory
+
+    with open(VEHICLE_CONF, encoding="utf-8") as handle:
+        vehicle = yaml.safe_load(handle)
+    factory = make_env_factory([str(TRACK_PATH), str(TRACK_PATH)], vehicle, arc_step=4.0)
+    venv = VecNormalize(DummyVecEnv([factory, factory]))
+
+    venv.env_method("set_track_weights", [1.0, 0.0])
+
+    for monitor in venv.venv.envs:  # type: ignore[attr-defined]
+        assert list(monitor.unwrapped._track_weights) == [1.0, 0.0]
+
+
+@pytest.mark.parametrize(("floor", "window"), [(0.0, 20), (1.5, 20), (0.25, 0)])
+def test_a_sampling_that_cannot_work_is_rejected(floor, window):
+    from rl.optimal_line_finder import TrackSamplingCallback
+
+    with pytest.raises(ValueError):
+        TrackSamplingCallback(["oval"], floor=floor, window=window)
+
+
+def test_an_unknown_circuit_draw_is_rejected():
+    from rl.optimal_line_finder import TrainingConfig
+
+    assert TrainingConfig.from_dict({"track_sampling": "failure"}).track_sampling == "failure"
+    with pytest.raises(ValueError, match="track_sampling"):
+        TrainingConfig.from_dict({"track_sampling": "hardest"})
+
+
 def _evaluation_model(drive):
     """A stand-in for PPO: `drive` picks the action, saves are recorded."""
     from types import SimpleNamespace

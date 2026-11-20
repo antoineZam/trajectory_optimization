@@ -35,6 +35,14 @@ env:
   clip_obs: 10.0
   clip_reward: 10.0
 
+# How each episode's circuit is drawn on a multi-circuit run: uniform, or
+# failure to draw the circuits the policy fails on more often (a lapped one
+# weighs track_sampling_floor, one never lapped 1, over each circuit's latest
+# track_sampling_window episodes).
+track_sampling: uniform
+track_sampling_floor: 0.25
+track_sampling_window: 20
+
 # Detailed logging for analysis
 verbose: 1
 seed: 0
