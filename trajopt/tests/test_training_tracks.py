@@ -319,6 +319,42 @@ def test_a_worse_evaluation_does_not_replace_the_best_policy(track, vehicle_spec
     assert len(saved) == 1, "the lapping policy must stay the best"
 
 
+def test_a_faster_lap_wins_while_another_circuit_is_still_unlapped(
+    track, vehicle_spec, tmp_path
+):
+    """Stuck at the same corner of one circuit, the policy is told apart by the other's gap.
+
+    Without it, every evaluation tied with the first, and the export drove a
+    policy from 100,000 steps that lapped 137 % off the reference.
+    """
+    from dataclasses import replace
+
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track, replace(track, name="hard")], vehicle_spec,
+                                     None, eval_freq=10, save_dir=str(tmp_path))
+    model, recorded, saved = _evaluation_model(lambda: np.zeros(2))
+    callback.init_callback(model)  # type: ignore[arg-type]
+    crash = {"lap_completed": False, "checkpoint_share": 0.14}
+    lap_time = 90.0
+    callback._drive = lambda env, _: (  # type: ignore[method-assign]
+        {"lap_completed": True, "checkpoint_share": 1.0, "lap_time": lap_time}
+        if env.track.name == "oval" else crash
+    )
+
+    callback.evaluate()
+    assert len(saved) == 1
+
+    lap_time = 60.0
+    callback.evaluate()
+    assert recorded["eval/completion_rate"] == 0.5
+    assert len(saved) == 2, "the faster lap must replace the slow one"
+
+    lap_time = 75.0
+    callback.evaluate()
+    assert len(saved) == 2, "a slower lap must not replace the faster one"
+
+
 def test_held_out_circuits_are_logged_apart_and_choose_nothing(
     track, vehicle_spec, tmp_path
 ):
