@@ -211,11 +211,18 @@ tirage selon l'échec, la graine 0 bouclait le Red Bull Ring 18 fois sur 20
 avec son bruit (écart-type 0,34 à 2 M pas, encore en baisse) et jamais sans :
 le bruit faisait une part du freinage, la politique bruitée entrait à Remus à
 26 m/s, sa moyenne à 37, et la moyenne sortait à chaque épingle.
-`training.action_std_final=0.05` plafonne l'écart-type de chaque action à
-partir de `action_std_anneal_start` (la moitié du lancement), par un plafond
-qui descend géométriquement jusqu'à cette valeur à la fin ; sous le plafond,
-PPO garde le sien (`train/std_cap`). Désactivé par défaut tant que trois
-graines n'en ont pas montré l'effet.
+`training.action_std_final` (0,05 par défaut) plafonne l'écart-type de
+chaque action à partir de `action_std_anneal_start` (la moitié du lancement),
+par un plafond qui descend géométriquement jusqu'à cette valeur à la fin ; sous
+le plafond, PPO garde le sien (`train/std_cap`). Sur trois graines de `easy`,
+avec le tirage selon l'échec, les tours exportés passent de +34,5 % à
+**+24,8 %** (±2,2) à Indianapolis, et le Red Bull Ring de 1 graine sur 3 à 2
+(+24,5 %). La graine 0 boucle alors le Red Bull Ring depuis 17 départs
+aléatoires sur 20 sans bruit, contre 0 avant. Indianapolis ne se dégrade plus
+en fin de lancement (+22 à +25 %, quand il remontait jusqu'à +30 à +46 %).
+Mais le recuit fige ce qui est appris : la graine 1, qui n'avait pas encore
+appris le Red Bull Ring à mi-lancement, ne l'apprend plus.
+`training.action_std_final=null` rend le bruit à PPO.
 
 **Récompense** : la progression le long de la piste (0,1 par mètre), moins un
 **coût par seconde** (0,5), plus les checkpoints et le bonus de tour. Un tour
