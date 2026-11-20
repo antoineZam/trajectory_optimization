@@ -252,6 +252,36 @@ class LapMetricsCallback(BaseCallback):
             self.logger.record(f"laps/ended_{outcome}", count / episodes)
 
 
+class RecentLaps:
+    """Whether each circuit's latest episodes lapped, read from the envs' final infos."""
+
+    def __init__(self, track_names: Sequence[str], window: int):
+        """
+        Args:
+            track_names: The circuits to follow.
+            window: How many of a circuit's latest episodes its lap rate covers.
+
+        Raises:
+            ValueError: If the window is empty.
+        """
+        if window < 1:
+            raise ValueError(f"window must hold an episode, got {window}")
+        self._recent: dict[str, deque[bool]] = {
+            name: deque(maxlen=window) for name in track_names
+        }
+
+    def record(self, dones: Sequence[bool], infos: Sequence[dict[str, Any]]) -> None:
+        """Note how every episode that just ended on a followed circuit ended."""
+        for done, info in zip(dones, infos, strict=True):
+            if done and info.get("track") in self._recent:
+                self._recent[info["track"]].append(bool(info["lap_completed"]))
+
+    def lap_rate(self, name: str) -> float:
+        """The share of a circuit's latest episodes that lapped; 0 before any."""
+        recent = self._recent[name]
+        return sum(recent) / len(recent) if recent else 0.0
+
+
 class TrackSamplingCallback(BaseCallback):
     """Draw the circuits the policy fails on more often than those it laps.
 
@@ -281,18 +311,12 @@ class TrackSamplingCallback(BaseCallback):
         super().__init__()
         if not 0.0 < floor <= 1.0:
             raise ValueError(f"floor must be in (0, 1], got {floor}")
-        if window < 1:
-            raise ValueError(f"window must hold an episode, got {window}")
         self.track_names = list(track_names)
         self.floor = floor
-        self._recent: dict[str, deque[bool]] = {
-            name: deque(maxlen=window) for name in self.track_names
-        }
+        self._laps = RecentLaps(self.track_names, window)
 
     def _on_step(self) -> bool:
-        for done, info in zip(self.locals["dones"], self.locals["infos"], strict=True):
-            if done and info.get("track") in self._recent:
-                self._recent[info["track"]].append(bool(info["lap_completed"]))
+        self._laps.record(self.locals["dones"], self.locals["infos"])
         return True
 
     def weights(self) -> list[float]:
@@ -304,8 +328,7 @@ class TrackSamplingCallback(BaseCallback):
 
     def lap_rate(self, name: str) -> float:
         """The share of a circuit's latest episodes that lapped; 0 before any."""
-        recent = self._recent[name]
-        return sum(recent) / len(recent) if recent else 0.0
+        return self._laps.lap_rate(name)
 
     def _on_rollout_end(self) -> None:
         weights = self.weights()
