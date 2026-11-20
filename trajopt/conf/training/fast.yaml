@@ -56,6 +56,10 @@ track_sampling_window: 20
 # +34.5 % to +24.8 % at Indianapolis, and the Red Bull Ring from 1/3 to 2/3.
 action_std_final: 0.05
 action_std_anneal_start: 0.5
+# A lap rate every circuit must reach, over its latest track_sampling_window
+# episodes, before the noise comes down, or null for it to come down from
+# action_std_anneal_start whatever the policy laps.
+action_std_anneal_lap_rate: null
 
 seed: 0
 tensorboard_log: ./tb_logs  # Learning curves; view with: tensorboard --logdir tb_logs

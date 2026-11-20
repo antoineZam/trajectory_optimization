@@ -430,13 +430,103 @@ def test_a_noise_schedule_that_cannot_work_is_rejected(total, final_std, start):
         ActionNoiseAnnealCallback(total, final_std=final_std, start=start)
 
 
+def _end_episodes(callback, *episodes: tuple[str, bool]) -> None:
+    """Have one worker per episode end it on its circuit, lapped or not."""
+    callback.update_locals({
+        "dones": [True] * len(episodes),
+        "infos": [{"track": name, "lap_completed": lapped} for name, lapped in episodes],
+    })
+    callback.on_step()
+
+
+def test_the_noise_waits_for_every_circuit_to_be_lapped():
+    """Seed 1 had not lapped the Red Bull Ring at mid-run, and never did once the noise fell."""
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    model, recorded = _noise_model([0.4, 0.2])
+    callback = ActionNoiseAnnealCallback(total_timesteps=1000, final_std=0.05, start=0.5,
+                                         ready_lap_rate=0.5, track_names=["easy", "hard"],
+                                         window=4)
+    callback.init_callback(model)  # type: ignore[arg-type]
+    _end_episodes(callback, *[("easy", True)] * 4, *[("hard", False)] * 4)
+
+    model.num_timesteps = 600
+    callback.on_rollout_start()
+    np.testing.assert_allclose(_stds(model), [0.4, 0.2], rtol=1e-5,
+                               err_msg="the hard circuit is not lapped yet")
+    assert "train/std_cap" not in recorded
+
+    _end_episodes(callback, ("hard", True), ("hard", True))
+    model.num_timesteps = 800
+    callback.on_rollout_start()
+    np.testing.assert_allclose(_stds(model), [0.4, 0.2], rtol=1e-5,
+                               err_msg="the cap starts from the std it finds")
+
+    # Once begun, the noise keeps coming down, over what is left of the run.
+    _end_episodes(callback, *[("hard", False)] * 4)
+    model.num_timesteps = 900
+    callback.on_rollout_start()
+    np.testing.assert_allclose(_stds(model), [np.sqrt(0.4 * 0.05), np.sqrt(0.2 * 0.05)],
+                               rtol=1e-5)
+    model.num_timesteps = 1000
+    callback.on_rollout_start()
+    np.testing.assert_allclose(_stds(model), [0.05, 0.05], rtol=1e-5)
+
+
+def test_the_noise_never_comes_down_on_a_circuit_never_lapped():
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    model, recorded = _noise_model([0.4, 0.2])
+    callback = ActionNoiseAnnealCallback(total_timesteps=1000, final_std=0.05, start=0.5,
+                                         ready_lap_rate=0.5, track_names=["easy", "hard"])
+    callback.init_callback(model)  # type: ignore[arg-type]
+    _end_episodes(callback, ("easy", True), ("easy", True))
+
+    for steps in (500, 750, 990):
+        model.num_timesteps = steps
+        callback.on_rollout_start()
+    np.testing.assert_allclose(_stds(model), [0.4, 0.2], rtol=1e-5)
+    assert "train/std_cap" not in recorded
+
+
+def test_without_a_lap_rate_the_noise_falls_from_its_start_whatever_is_lapped():
+    """The schedule stays anchored on `start`, as in the runs made before the wait."""
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    model, _ = _noise_model([0.4, 0.2])
+    callback = ActionNoiseAnnealCallback(total_timesteps=1000, final_std=0.05, start=0.5,
+                                         track_names=["easy", "hard"])
+    callback.init_callback(model)  # type: ignore[arg-type]
+    _end_episodes(callback, ("hard", False))
+
+    model.num_timesteps = 520
+    callback.on_rollout_start()
+    model.num_timesteps = 750
+    callback.on_rollout_start()
+    np.testing.assert_allclose(_stds(model), [np.sqrt(0.4 * 0.05), np.sqrt(0.2 * 0.05)],
+                               rtol=1e-5)
+
+
+@pytest.mark.parametrize("ready_lap_rate, track_names", [(0.0, ["easy"]), (1.5, ["easy"]),
+                                                         (0.5, [])])
+def test_a_lap_rate_to_wait_for_that_cannot_work_is_rejected(ready_lap_rate, track_names):
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    with pytest.raises(ValueError):
+        ActionNoiseAnnealCallback(1000, final_std=0.05, ready_lap_rate=ready_lap_rate,
+                                  track_names=track_names)
+
+
 def test_the_noise_schedule_is_read_from_the_config():
     from rl.optimal_line_finder import TrainingConfig
 
     assert TrainingConfig.from_dict({}).action_std_final == 0.05
     assert TrainingConfig.from_dict({"action_std_final": None}).action_std_final is None
-    cfg = TrainingConfig.from_dict({"action_std_final": 0.05, "action_std_anneal_start": 0.6})
-    assert (cfg.action_std_final, cfg.action_std_anneal_start) == (0.05, 0.6)
+    assert TrainingConfig.from_dict({}).action_std_anneal_lap_rate is None
+    cfg = TrainingConfig.from_dict({"action_std_final": 0.05, "action_std_anneal_start": 0.6,
+                                    "action_std_anneal_lap_rate": 0.5})
+    assert (cfg.action_std_final, cfg.action_std_anneal_start,
+            cfg.action_std_anneal_lap_rate) == (0.05, 0.6, 0.5)
 
 
 def _evaluation_model(drive):

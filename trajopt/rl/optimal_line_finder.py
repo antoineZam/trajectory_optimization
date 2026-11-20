@@ -112,10 +112,12 @@ class TrainingConfig:
     track_sampling_window: int = 20      # a circuit's latest episodes its lap rate is taken over
 
     # The action std the run ends on, or None to leave it to PPO; brought down
-    # from `action_std_anneal_start` (a share of the run) on -- see
-    # ActionNoiseAnnealCallback.
+    # from `action_std_anneal_start` (a share of the run) on, once every circuit
+    # laps `action_std_anneal_lap_rate` of its latest `track_sampling_window`
+    # episodes when that is set -- see ActionNoiseAnnealCallback.
     action_std_final: float | None = 0.05
     action_std_anneal_start: float = 0.5
+    action_std_anneal_lap_rate: float | None = None
 
     # Reproducibility: seeds PPO, the vec env and every env reset.
     seed: int = 0
@@ -147,7 +149,7 @@ class TrainingConfig:
             "max_grad_norm", "verbose", "tensorboard_log", "log_interval",
             "save_freq", "eval_freq", "seed",
             "track_sampling", "track_sampling_floor", "track_sampling_window",
-            "action_std_final", "action_std_anneal_start",
+            "action_std_final", "action_std_anneal_start", "action_std_anneal_lap_rate",
         ]
         for field in direct_fields:
             if field in config:
@@ -354,18 +356,38 @@ class ActionNoiseAnnealCallback(BaseCallback):
     ends; under the cap, PPO's own std is left alone. The cap is applied as
     each rollout starts, so that the samples and the log-probabilities stored
     with them agree. Logged: `train/std_cap`, the mean of the caps.
+
+    The noise also freezes what the policy has learned. Seed 1 had not yet
+    lapped the Red Bull Ring at mid-run; brought down from there, it never
+    did, where the same seed under its noise learned it by 1.6 M steps. Given
+    `ready_lap_rate`, the cap waits, from `start` on, for every circuit to
+    have lapped that share of its latest `window` episodes, then falls from
+    that point to the end of the run; it never begins if they never do.
     """
 
-    def __init__(self, total_timesteps: int, final_std: float, start: float = 0.5):
+    def __init__(
+        self,
+        total_timesteps: int,
+        final_std: float,
+        start: float = 0.5,
+        ready_lap_rate: float | None = None,
+        track_names: Sequence[str] = (),
+        window: int = 20,
+    ):
         """
         Args:
             total_timesteps: The length of the run, in steps.
             final_std: The std every action is held under as the run ends.
-            start: The share of the run from which the cap applies.
+            start: The share of the run from which the cap may apply.
+            ready_lap_rate: The lap rate every circuit must reach before the
+                cap applies, or None for the cap to apply from `start`.
+            track_names: The training circuits, which the lap rates are of.
+            window: How many of a circuit's latest episodes its lap rate covers.
 
         Raises:
-            ValueError: If the run is empty, final_std is not positive or the
-                start is outside [0, 1).
+            ValueError: If the run is empty, final_std is not positive, the
+                start is outside [0, 1), or the lap rate is outside (0, 1] or
+                has no circuit to be taken on.
         """
         super().__init__()
         if total_timesteps < 1:
@@ -374,23 +396,49 @@ class ActionNoiseAnnealCallback(BaseCallback):
             raise ValueError(f"final_std must be positive, got {final_std}")
         if not 0.0 <= start < 1.0:
             raise ValueError(f"start must be in [0, 1), got {start}")
+        if ready_lap_rate is not None:
+            if not 0.0 < ready_lap_rate <= 1.0:
+                raise ValueError(f"ready_lap_rate must be in (0, 1], got {ready_lap_rate}")
+            if not track_names:
+                raise ValueError("a lap rate to wait for needs the circuits it is taken on")
         self.total_timesteps = total_timesteps
         self.final_log_std = float(np.log(final_std))
         self.start = start
+        self.ready_lap_rate = ready_lap_rate
+        self.track_names = list(track_names)
+        self._laps = RecentLaps(self.track_names, window) if ready_lap_rate is not None else None
+        self._begun_at: float | None = None
         self._start_log_std: torch.Tensor | None = None
 
     def _on_step(self) -> bool:
+        if self._laps is not None:
+            self._laps.record(self.locals["dones"], self.locals["infos"])
         return True
+
+    def _ready(self) -> bool:
+        """Whether every circuit laps often enough for the noise to come down."""
+        if self._laps is None or self.ready_lap_rate is None:
+            return True
+        return all(self._laps.lap_rate(name) >= self.ready_lap_rate
+                   for name in self.track_names)
 
     def _on_rollout_start(self) -> None:
         progress = self.model.num_timesteps / self.total_timesteps
-        if progress < self.start:
-            return
+        if self._begun_at is None:
+            if progress < self.start or not self._ready():
+                return
+            # Without a lap rate to wait for, the schedule is anchored on
+            # `start` itself, as runs made before the wait were.
+            self._begun_at = self.start if self._laps is None else progress
+            if self._laps is not None:
+                print(f"Action noise coming down from {self.model.num_timesteps:,} steps: "
+                      f"every circuit laps {self.ready_lap_rate:.0%} of its latest episodes")
         log_std = cast(Any, self.model.policy).log_std
         with torch.no_grad():
             if self._start_log_std is None:
                 self._start_log_std = log_std.detach().clone()
-            share = min((progress - self.start) / (1.0 - self.start), 1.0)
+            remaining = 1.0 - self._begun_at
+            share = min((progress - self._begun_at) / remaining, 1.0) if remaining > 0 else 1.0
             cap = self._start_log_std + share * (self.final_log_std - self._start_log_std)
             log_std.copy_(torch.minimum(log_std, cap))
         self.logger.record("train/std_cap", float(cap.exp().mean()))
@@ -843,6 +891,8 @@ def train_and_export(
     if cfg.action_std_final is not None:
         callbacks.append(ActionNoiseAnnealCallback(
             cfg.timesteps, cfg.action_std_final, start=cfg.action_std_anneal_start,
+            ready_lap_rate=cfg.action_std_anneal_lap_rate,
+            track_names=[track.name for track in tracks], window=cfg.track_sampling_window,
         ))
     if cfg.track_sampling == "failure" and len(tracks) > 1:
         callbacks.append(TrackSamplingCallback(
@@ -1150,6 +1200,9 @@ def _print_training_info(
     if cfg.action_std_final is not None:
         print(f"  Action std brought down to {cfg.action_std_final} "
               f"from {cfg.action_std_anneal_start:.0%} of the run")
+        if cfg.action_std_anneal_lap_rate is not None:
+            print(f"    once every circuit laps {cfg.action_std_anneal_lap_rate:.0%} "
+                  f"of its latest {cfg.track_sampling_window} episodes")
 
     # Track info
     print(f"\nTRACKS ({len(tracks)}, one drawn per episode):")
