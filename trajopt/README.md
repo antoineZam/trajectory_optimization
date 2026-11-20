@@ -152,6 +152,18 @@ poetry run python main.py "paths.tracks=[monza,spa_francorchamps]"
 poetry run python main.py paths.tracks=null   # uniquement paths.track
 ```
 
+Le tirage est uniforme **en épisodes, pas en pas** : un épisode qui boucle
+dure un tour, un épisode qui échoue s'arrête au virage manqué. Sur `easy`, la
+graine 0 boucle Indianapolis dès 200 000 pas et sort à la Würth Kurve du Red
+Bull Ring jusqu'à la fin ; Indianapolis prend alors ≈ 70 % des 2 M pas.
+`training.track_sampling=failure` tire plus souvent les circuits que la
+politique rate : après chaque rollout, le poids d'un circuit vaut
+`track_sampling_floor + (1 − track_sampling_floor) × taux d'échec`, mesuré sur
+ses `track_sampling_window` derniers épisodes ; un circuit bouclé à chaque fois
+garde le plancher (0,25) pour ne pas être oublié. TensorBoard trace le taux de
+tours et la part de tirage de chaque circuit (`tracks/<circuit>/*`). Le défaut
+reste `uniform` tant que trois graines n'ont pas montré l'effet.
+
 Par défaut, `hungaroring` et `silverstone` sont **tenus à l'écart** de
 l'entraînement (`paths.eval_tracks`, `paths.hold_out_eval_tracks`) et servent
 à l'évaluation : ce qu'elle mesure est la conduite d'un circuit jamais vu.
