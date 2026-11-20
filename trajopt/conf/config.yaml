@@ -14,3 +14,8 @@ defaults:
 # Application mode: "optimize" or "simulate"
 mode: optimize
 
+# Open the exported laps in a window at the end of a run. The figure is saved
+# in the run directory either way; a window blocks until it is closed, so a
+# --multirun never opens one, and an unattended single run wants false.
+show_plots: true
+

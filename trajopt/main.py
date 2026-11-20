@@ -21,6 +21,7 @@ import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 from hydra.core.hydra_config import HydraConfig
+from hydra.types import RunMode
 from omegaconf import DictConfig, OmegaConf
 
 from utils.run_logging import capture_console
@@ -199,15 +200,36 @@ def mode_optimize(cfg: DictConfig, run_dir: Path) -> None:
     )
 
     held_out = [path for path in eval_track_paths if path not in track_paths]
-    plot_exported_laps(track_paths + held_out, trajectories)
+    plot_exported_laps(
+        track_paths + held_out, trajectories, run_dir / "exported_laps.png", show_plots(cfg)
+    )
 
 
-def plot_exported_laps(track_paths: list[str], trajectories: dict) -> None:
-    """Show each exported lap on the track it was driven on.
+def show_plots(cfg: DictConfig) -> bool:
+    """Whether the run opens its figures in a window once it is done.
+
+    A window blocks until it is closed, so a sweep never opens one: each of
+    its runs would wait on it before the next could start.
+
+    Args:
+        cfg: The resolved Hydra config.
+
+    Returns:
+        False under `--multirun` or with `show_plots=false`, True otherwise.
+    """
+    return bool(cfg.get("show_plots", True)) and HydraConfig.get().mode != RunMode.MULTIRUN
+
+
+def plot_exported_laps(
+    track_paths: list[str], trajectories: dict, path: Path, show: bool
+) -> None:
+    """Plot each exported lap on the track it was driven on, and save the figure.
 
     Args:
         track_paths: The track files driven, in order.
         trajectories: Exported trajectory per track name.
+        path: Where the figure is written.
+        show: Whether to also open it in a window, which blocks until closed.
     """
     columns = min(3, len(track_paths))
     rows = (len(track_paths) + columns - 1) // columns
@@ -225,8 +247,11 @@ def plot_exported_laps(track_paths: list[str], trajectories: dict) -> None:
         ax.axis("off")
 
     fig.suptitle("Optimized racing lines")
-    plt.tight_layout()
-    plt.show()
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
 def mode_simulate(cfg: DictConfig) -> None:
