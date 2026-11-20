@@ -24,6 +24,7 @@ from typing import Any, cast
 
 import gymnasium as gym
 import numpy as np
+import torch
 import torch.nn as nn
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import (
@@ -110,6 +111,12 @@ class TrainingConfig:
     track_sampling_floor: float = 0.25   # a lapped circuit's weight, a failed one's being 1
     track_sampling_window: int = 20      # a circuit's latest episodes its lap rate is taken over
 
+    # The action std the run ends on, or None to leave it to PPO; brought down
+    # from `action_std_anneal_start` (a share of the run) on -- see
+    # ActionNoiseAnnealCallback.
+    action_std_final: float | None = None
+    action_std_anneal_start: float = 0.5
+
     # Reproducibility: seeds PPO, the vec env and every env reset.
     seed: int = 0
 
@@ -140,6 +147,7 @@ class TrainingConfig:
             "max_grad_norm", "verbose", "tensorboard_log", "log_interval",
             "save_freq", "eval_freq", "seed",
             "track_sampling", "track_sampling_floor", "track_sampling_window",
+            "action_std_final", "action_std_anneal_start",
         ]
         for field in direct_fields:
             if field in config:
@@ -306,6 +314,63 @@ class TrackSamplingCallback(BaseCallback):
         for name, weight in zip(self.track_names, weights, strict=True):
             self.logger.record(f"tracks/{name}/lap_rate", self.lap_rate(name))
             self.logger.record(f"tracks/{name}/draw_share", weight / total)
+
+
+class ActionNoiseAnnealCallback(BaseCallback):
+    """Bring the policy's action noise down over the end of the run.
+
+    Training drives samples of the policy, the export its mean action, and
+    the two need not drive alike. With the failure draw on `easy`, seed 0
+    lapped the Red Bull Ring 18 times in 20 with its noise -- an std of 0.34,
+    still falling at 2 M steps -- and never without it: the noise did part of
+    the braking, the noisy policy entering Remus at 26 m/s and its mean at 37,
+    so the mean went off at every hairpin.
+
+    From `start`, a share of the run, each action's std is held under a cap
+    that falls geometrically from its value then to `final_std` as the run
+    ends; under the cap, PPO's own std is left alone. The cap is applied as
+    each rollout starts, so that the samples and the log-probabilities stored
+    with them agree. Logged: `train/std_cap`, the mean of the caps.
+    """
+
+    def __init__(self, total_timesteps: int, final_std: float, start: float = 0.5):
+        """
+        Args:
+            total_timesteps: The length of the run, in steps.
+            final_std: The std every action is held under as the run ends.
+            start: The share of the run from which the cap applies.
+
+        Raises:
+            ValueError: If the run is empty, final_std is not positive or the
+                start is outside [0, 1).
+        """
+        super().__init__()
+        if total_timesteps < 1:
+            raise ValueError(f"total_timesteps must be positive, got {total_timesteps}")
+        if final_std <= 0.0:
+            raise ValueError(f"final_std must be positive, got {final_std}")
+        if not 0.0 <= start < 1.0:
+            raise ValueError(f"start must be in [0, 1), got {start}")
+        self.total_timesteps = total_timesteps
+        self.final_log_std = float(np.log(final_std))
+        self.start = start
+        self._start_log_std: torch.Tensor | None = None
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_start(self) -> None:
+        progress = self.model.num_timesteps / self.total_timesteps
+        if progress < self.start:
+            return
+        log_std = cast(Any, self.model.policy).log_std
+        with torch.no_grad():
+            if self._start_log_std is None:
+                self._start_log_std = log_std.detach().clone()
+            share = min((progress - self.start) / (1.0 - self.start), 1.0)
+            cap = self._start_log_std + share * (self.final_log_std - self._start_log_std)
+            log_std.copy_(torch.minimum(log_std, cap))
+        self.logger.record("train/std_cap", float(cap.exp().mean()))
 
 
 class LapEvaluationCallback(BaseCallback):
@@ -752,6 +817,10 @@ def train_and_export(
     os.makedirs(model_dir, exist_ok=True)
 
     callbacks: list[BaseCallback] = [PhysicsHealthCallback(), LapMetricsCallback()]
+    if cfg.action_std_final is not None:
+        callbacks.append(ActionNoiseAnnealCallback(
+            cfg.timesteps, cfg.action_std_final, start=cfg.action_std_anneal_start,
+        ))
     if cfg.track_sampling == "failure" and len(tracks) > 1:
         callbacks.append(TrackSamplingCallback(
             [track.name for track in tracks],
@@ -1055,6 +1124,9 @@ def _print_training_info(
     print(f"  Value layers: {cfg.vf_layers}")
     print(f"  Activation: {cfg.activation}")
     print(f"  Initial action std: {np.exp(cfg.log_std_init):.2f}")
+    if cfg.action_std_final is not None:
+        print(f"  Action std brought down to {cfg.action_std_final} "
+              f"from {cfg.action_std_anneal_start:.0%} of the run")
 
     # Track info
     print(f"\nTRACKS ({len(tracks)}, one drawn per episode):")

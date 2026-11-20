@@ -347,6 +347,97 @@ def test_an_unknown_circuit_draw_is_rejected():
         TrainingConfig.from_dict({"track_sampling": "hardest"})
 
 
+def _noise_model(stds):
+    """A stand-in for PPO holding only an action std, as SB3 keeps it: its log."""
+    from types import SimpleNamespace
+
+    import torch
+
+    recorded: dict[str, float] = {}
+    model = SimpleNamespace(
+        num_timesteps=0,
+        logger=SimpleNamespace(record=lambda key, value: recorded.__setitem__(key, value)),
+        policy=SimpleNamespace(log_std=torch.nn.Parameter(torch.log(torch.tensor(stds)))),
+        get_env=lambda: None,
+    )
+    return model, recorded
+
+
+def _stds(model) -> np.ndarray:
+    return np.asarray(model.policy.log_std.detach().exp().numpy())
+
+
+def test_the_action_noise_falls_to_its_final_std_over_the_end_of_the_run():
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    model, recorded = _noise_model([0.4, 0.2])
+    callback = ActionNoiseAnnealCallback(total_timesteps=1000, final_std=0.05, start=0.5)
+    callback.init_callback(model)  # type: ignore[arg-type]
+
+    for steps, expected in ((400, [0.4, 0.2]), (500, [0.4, 0.2]),
+                            (750, [np.sqrt(0.4 * 0.05), np.sqrt(0.2 * 0.05)]),
+                            (1000, [0.05, 0.05])):
+        model.num_timesteps = steps
+        callback.on_rollout_start()
+        np.testing.assert_allclose(_stds(model), expected, rtol=1e-5, err_msg=f"at {steps}")
+    assert recorded["train/std_cap"] == pytest.approx(0.05)
+
+
+def test_an_std_ppo_brought_under_the_cap_is_left_alone():
+    import torch
+
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    model, _ = _noise_model([0.4, 0.2])
+    callback = ActionNoiseAnnealCallback(total_timesteps=1000, final_std=0.05, start=0.0)
+    callback.init_callback(model)  # type: ignore[arg-type]
+    callback.on_rollout_start()
+    with torch.no_grad():
+        model.policy.log_std[0] = np.log(0.01)
+
+    model.num_timesteps = 500
+    callback.on_rollout_start()
+
+    np.testing.assert_allclose(_stds(model), [0.01, np.sqrt(0.2 * 0.05)], rtol=1e-5)
+
+
+def test_a_real_ppo_run_ends_with_its_noise_brought_down():
+    """The callback finds SB3's log_std and the rollouts start under its cap."""
+    from stable_baselines3 import PPO
+    from stable_baselines3.common.vec_env import DummyVecEnv
+
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback, make_env_factory
+
+    with open(VEHICLE_CONF, encoding="utf-8") as handle:
+        vehicle = yaml.safe_load(handle)
+    venv = DummyVecEnv([make_env_factory(str(TRACK_PATH), vehicle, arc_step=4.0)])
+    model = PPO("MlpPolicy", venv, n_steps=64, batch_size=64, n_epochs=1,
+                policy_kwargs={"log_std_init": float(np.log(0.6))}, seed=0, device="cpu")
+
+    model.learn(256, callback=ActionNoiseAnnealCallback(256, final_std=0.05, start=0.0))
+
+    # The last rollout started at 192 of 256 steps, under a cap of
+    # 0.6 ** 0.25 * 0.05 ** 0.75 = 0.09; one small update since cannot undo it.
+    assert _stds(model).max() < 0.12
+
+
+@pytest.mark.parametrize("total, final_std, start", [(0, 0.05, 0.5), (1000, 0.0, 0.5),
+                                                     (1000, 0.05, 1.0), (1000, 0.05, -0.1)])
+def test_a_noise_schedule_that_cannot_work_is_rejected(total, final_std, start):
+    from rl.optimal_line_finder import ActionNoiseAnnealCallback
+
+    with pytest.raises(ValueError):
+        ActionNoiseAnnealCallback(total, final_std=final_std, start=start)
+
+
+def test_the_noise_schedule_is_read_from_the_config():
+    from rl.optimal_line_finder import TrainingConfig
+
+    assert TrainingConfig.from_dict({}).action_std_final is None
+    cfg = TrainingConfig.from_dict({"action_std_final": 0.05, "action_std_anneal_start": 0.6})
+    assert (cfg.action_std_final, cfg.action_std_anneal_start) == (0.05, 0.6)
+
+
 def _evaluation_model(drive):
     """A stand-in for PPO: `drive` picks the action, saves are recorded."""
     from types import SimpleNamespace

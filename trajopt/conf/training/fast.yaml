@@ -48,6 +48,13 @@ track_sampling: failure
 track_sampling_floor: 0.25
 track_sampling_window: 20
 
+# The action std the run ends on, null to leave it to PPO: from
+# action_std_anneal_start (a share of the run) on, each action's std is held
+# under a cap falling geometrically to it. The export drives the policy's mean
+# action, and a policy trained under noise can rely on it to brake.
+action_std_final: null
+action_std_anneal_start: 0.5
+
 seed: 0
 tensorboard_log: ./tb_logs  # Learning curves; view with: tensorboard --logdir tb_logs
 log_interval: 1            # ROLLOUTS between log dumps, not steps. 1 = one curve point per update.
