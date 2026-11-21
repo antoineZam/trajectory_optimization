@@ -225,8 +225,10 @@ appris le Red Bull Ring à mi-lancement, ne l'apprend plus.
 `training.action_std_anneal_lap_rate=0.5` fait attendre le recuit, à partir de
 `action_std_anneal_start`, que chaque circuit boucle la moitié de ses
 `track_sampling_window` derniers épisodes. Il descend ensuite de ce point à la
-fin du lancement, et ne commence pas si ce n'est jamais le cas. Désactivé par
-défaut tant que trois graines n'en ont pas montré l'effet.
+fin du lancement, et ne commence pas si ce n'est jamais le cas. Sur trois
+graines, le Red Bull Ring est alors bouclé par les trois, mais 6 points plus
+lentement (Indianapolis +33,2 %, Red Bull Ring +28,3 %) : l'option reste
+désactivée par défaut.
 `training.action_std_final=null` rend le bruit à PPO.
 
 **Récompense** : la progression le long de la piste (0,1 par mètre), moins un
