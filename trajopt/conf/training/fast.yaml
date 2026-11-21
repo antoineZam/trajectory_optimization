@@ -58,7 +58,9 @@ action_std_final: 0.05
 action_std_anneal_start: 0.5
 # A lap rate every circuit must reach, over its latest track_sampling_window
 # episodes, before the noise comes down, or null for it to come down from
-# action_std_anneal_start whatever the policy laps.
+# action_std_anneal_start whatever the policy laps. On three seeds of `easy`,
+# 0.5 lapped the Red Bull Ring on all three, against two, but 6 points slower
+# (+33.2 % and +28.3 % against +24.8 % and +24.5 %).
 action_std_anneal_lap_rate: null
 
 seed: 0
