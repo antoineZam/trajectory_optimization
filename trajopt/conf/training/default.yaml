@@ -75,3 +75,7 @@ eval_freq: 50000            # Timesteps between evaluation laps on every circuit
 # from the line, anywhere on the lap and at any speed as training draws them,
 # the same ones every time. Their share lapped is logged as start_lap_rate.
 eval_starts: 0
+# The share of its starts the worst training circuit must lap before the gap
+# chooses the exported policy: up to it, a sturdier policy beats a faster one.
+# 0 chooses on the lap from the line alone.
+eval_start_lap_rate: 1.0

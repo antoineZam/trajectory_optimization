@@ -121,8 +121,11 @@ class TrainingConfig:
     save_freq: int = 50_000      # Timesteps between intermediate checkpoints (0 = off)
     eval_freq: int = 50_000      # Timesteps between evaluation laps (0 = off)
     # Random starts driven on each circuit at every evaluation, besides the
-    # lap from the line -- see LapEvaluationCallback.
+    # lap from the line, and the share of them the worst training circuit
+    # must lap before the gap chooses the exported policy -- see
+    # LapEvaluationCallback.
     eval_starts: int = 0
+    eval_start_lap_rate: float = 1.0
 
     def __post_init__(self) -> None:
         if self.track_sampling not in TRACK_SAMPLINGS:
@@ -142,7 +145,7 @@ class TrainingConfig:
             "timesteps", "learning_rate", "n_steps", "batch_size", "n_epochs",
             "gamma", "gae_lambda", "clip_range", "ent_coef", "vf_coef",
             "max_grad_norm", "verbose", "tensorboard_log", "log_interval",
-            "save_freq", "eval_freq", "eval_starts", "seed",
+            "save_freq", "eval_freq", "eval_starts", "eval_start_lap_rate", "seed",
             "track_sampling", "track_sampling_floor", "track_sampling_window",
             "action_std_final", "action_std_anneal_start", "action_std_anneal_lap_rate",
         ]
@@ -459,13 +462,18 @@ class LapEvaluationCallback(BaseCallback):
     circuit and over each group as `start_lap_rate`.
 
     Training curves are noisy and the last policy is not the best one, so the
-    best evaluated so far is saved apart, with its observation statistics:
-    most laps completed, then most checkpoints, then the smallest mean gap
-    over the laps completed -- on the training circuits, the ones the export
-    drives. The held-out circuits
-    say how the policy carries over and choose nothing: picked by the share
-    of two unseen circuits it covered, without lapping either, the exported
-    policy was one that no longer lapped those it trained on.
+    best evaluated so far is saved apart, with its observation statistics.
+    It is chosen on the training circuits, the ones the export drives: most
+    laps completed from the line; then, up to `start_lap_rate`, the most
+    starts lapped on the worst circuit; then most checkpoints; then the
+    smallest mean gap over the laps completed. Chosen on its lap from the
+    line alone, a policy that lapped a circuit once in three from its starts
+    was exported over later ones that lapped it nine times in ten. Past the
+    rate the gap decides, since ranking every start would chase the noise of
+    a handful of them. The held-out circuits say how the policy carries over
+    and choose nothing: picked by the share of two unseen circuits it
+    covered, without lapping either, the exported policy was one that no
+    longer lapped those it trained on.
     """
 
     def __init__(
@@ -477,6 +485,7 @@ class LapEvaluationCallback(BaseCallback):
         save_dir: str | None = None,
         held_out: Sequence[Track] = (),
         starts: int = 0,
+        start_lap_rate: float = 1.0,
     ):
         """Build the evaluation environments: one per circuit, and one per start.
 
@@ -488,16 +497,22 @@ class LapEvaluationCallback(BaseCallback):
             save_dir: Where the best policy goes, or None not to keep it.
             held_out: Circuits never trained on, evaluated and logged apart.
             starts: Random starts driven on each circuit besides the line.
+            start_lap_rate: Up to this share of its starts lapped on the
+                worst training circuit, a sturdier policy is preferred to a
+                faster one; past it, the gap decides.
 
         Raises:
             ValueError: If there is no training circuit to choose the policy on,
-                or the starts are negative.
+                the starts are negative or the lap rate is outside [0, 1].
         """
         super().__init__()
         if not tracks:
             raise ValueError("the best policy is chosen on the training circuits; give one")
         if starts < 0:
             raise ValueError(f"starts must not be negative, got {starts}")
+        if not 0.0 <= start_lap_rate <= 1.0:
+            raise ValueError(f"start_lap_rate must be in [0, 1], got {start_lap_rate}")
+        self.start_lap_rate = start_lap_rate
         cfg = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": False})
         anywhere = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": True})
         circuits = [*tracks, *held_out]
@@ -515,7 +530,7 @@ class LapEvaluationCallback(BaseCallback):
         self.eval_freq = eval_freq
         self.save_dir = save_dir
         self._next_evaluation = eval_freq
-        self.best_score: tuple[float, float, float] | None = None
+        self.best_score: tuple[float, float, float, float] | None = None
         self.best_model_path: str | None = None
 
     def _on_step(self) -> bool:
@@ -570,10 +585,14 @@ class LapEvaluationCallback(BaseCallback):
             summary += f" | held out: {_describe_laps(held_out, self.starts)}"
         print(f"EVAL at {self.num_timesteps:,} steps: {summary}")
 
-        # The gap breaks ties over the circuits lapped, even when one is not:
-        # left out, a policy stuck at the same corner of the other circuit kept
-        # its first evaluation -- a lap 137 % off -- through to the export.
-        score = (completion, share, -float(np.mean(gaps)) if gaps else -np.inf)
+        # Robustness counts up to the lap rate only: past it, ranking the
+        # starts lapped would chase the noise of a handful of them. The gap
+        # breaks ties over the circuits lapped, even when one is not: left
+        # out, a policy stuck at the same corner of the other circuit kept its
+        # first evaluation -- a lap 137 % off -- through to the export.
+        sturdiness = min(r.get("start_lap_rate", 0.0) for r in trained.values())
+        score = (completion, min(sturdiness, self.start_lap_rate), share,
+                 -float(np.mean(gaps)) if gaps else -np.inf)
         if self.best_score is None or score > self.best_score:
             self.best_score = score
             if self.save_dir is not None:
@@ -938,7 +957,7 @@ def train_and_export(
         evaluation = LapEvaluationCallback(
             tracks, spec, env_cfg, eval_freq=cfg.eval_freq,
             save_dir=os.path.join(model_dir, "best"), held_out=held_out,
-            starts=cfg.eval_starts,
+            starts=cfg.eval_starts, start_lap_rate=cfg.eval_start_lap_rate,
         )
         callbacks.append(evaluation)
     if cfg.save_freq > 0:

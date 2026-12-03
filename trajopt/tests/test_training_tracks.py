@@ -712,6 +712,74 @@ def test_every_evaluation_drives_the_same_starts(track, vehicle_spec):
     assert len(set(first)) == 3
 
 
+def _laps(lap_times: dict[str, float | None], starts_lapped: dict[str, int]):
+    """A `_drive` stand-in: each circuit's lap time from the line (None for no lap)
+    and how many of its starts are lapped."""
+    def drive(act, envs, seeds):
+        infos = []
+        for env, seed in zip(envs, seeds, strict=True):
+            name = env.track.name
+            if env.cfg.randomize_reset:
+                lapped = seed <= starts_lapped[name]
+            else:
+                lapped = lap_times[name] is not None
+            info = {"lap_completed": lapped, "checkpoint_share": 1.0 if lapped else 0.5}
+            if lapped and not env.cfg.randomize_reset:
+                info["lap_time"] = lap_times[name]
+            infos.append(info)
+        return infos
+    return drive
+
+
+@pytest.fixture
+def selection(track, vehicle_spec, tmp_path):
+    """Two training circuits, ten starts each, sturdy from eight of them; and the saves."""
+    from dataclasses import replace
+
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track, replace(track, name="hard")], vehicle_spec,
+                                     None, eval_freq=10, save_dir=str(tmp_path),
+                                     starts=10, start_lap_rate=0.8)
+    _, _, saved = _evaluation_model(callback)
+
+    def evaluate(lap_times, starts_lapped) -> int:
+        callback._drive = _laps(lap_times, starts_lapped)  # type: ignore[method-assign]
+        callback.evaluate()
+        return len(saved)
+
+    return evaluate
+
+
+def test_a_sturdier_policy_beats_a_faster_fragile_one(selection):
+    """A lap from the line can be luck: the starts tell it apart.
+
+    Chosen on its lap from the line alone, a policy that lapped the Red Bull
+    Ring from 3 of 10 starts was exported over later ones that lapped 9.
+    """
+    assert selection({"oval": 50.0, "hard": 50.0}, {"oval": 10, "hard": 3}) == 1
+    assert selection({"oval": 60.0, "hard": 60.0}, {"oval": 10, "hard": 9}) == 2
+
+
+def test_past_the_lap_rate_the_faster_policy_wins(selection):
+    """Nine starts lapped is not better than eight: that is the noise of ten starts."""
+    assert selection({"oval": 60.0, "hard": 60.0}, {"oval": 10, "hard": 9}) == 1
+    assert selection({"oval": 55.0, "hard": 55.0}, {"oval": 8, "hard": 8}) == 2
+    assert selection({"oval": 58.0, "hard": 58.0}, {"oval": 10, "hard": 10}) == 2
+
+
+def test_the_lap_from_the_line_still_comes_first(selection):
+    """The export drives the lap from the line: a policy that misses it exports no lap."""
+    assert selection({"oval": 60.0, "hard": 60.0}, {"oval": 10, "hard": 3}) == 1
+    assert selection({"oval": 50.0, "hard": None}, {"oval": 10, "hard": 10}) == 1
+
+
+def test_the_worst_circuit_sets_the_sturdiness(selection):
+    """Every circuit has to be lapped from its starts, not the mean of them."""
+    assert selection({"oval": 50.0, "hard": 50.0}, {"oval": 10, "hard": 2}) == 1
+    assert selection({"oval": 60.0, "hard": 60.0}, {"oval": 6, "hard": 6}) == 2
+
+
 def test_evaluation_needs_a_training_circuit(track, vehicle_spec):
     from rl.optimal_line_finder import LapEvaluationCallback
 
@@ -719,17 +787,20 @@ def test_evaluation_needs_a_training_circuit(track, vehicle_spec):
         LapEvaluationCallback([], vehicle_spec, None, eval_freq=10, held_out=[track])
 
 
-def test_negative_starts_are_refused(track, vehicle_spec):
+@pytest.mark.parametrize("starts, rate", [(-1, 0.8), (10, -0.1), (10, 1.5)])
+def test_starts_that_cannot_work_are_refused(track, vehicle_spec, starts, rate):
     from rl.optimal_line_finder import LapEvaluationCallback
 
-    with pytest.raises(ValueError, match="starts"):
-        LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10, starts=-1)
+    with pytest.raises(ValueError, match="start"):
+        LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10, starts=starts,
+                              start_lap_rate=rate)
 
 
 def test_the_starts_are_read_from_the_config():
     from rl.optimal_line_finder import TrainingConfig
 
-    assert TrainingConfig.from_dict({"eval_starts": 10}).eval_starts == 10
+    cfg = TrainingConfig.from_dict({"eval_starts": 10, "eval_start_lap_rate": 0.8})
+    assert (cfg.eval_starts, cfg.eval_start_lap_rate) == (10, 0.8)
 
 
 def test_evaluation_runs_every_eval_freq_steps(track, vehicle_spec):
