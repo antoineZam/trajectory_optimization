@@ -266,7 +266,15 @@ politique ; leur part bouclée est journalisée (`start_lap_rate`). Le classemen
 devient : les tours bouclés depuis la ligne, puis la part de départs bouclés
 sur le circuit le moins sûr, **jusqu'à** `training.eval_start_lap_rate`, puis la
 part de checkpoints, puis l'écart moyen. Au-delà du seuil, l'écart décide :
-classer chaque départ reviendrait à suivre le bruit de dix départs. Les tours
+classer chaque départ reviendrait à suivre le bruit de dix départs. Par
+défaut, dix départs par circuit, comptés jusqu'à 0,8. Rejouée sur les points
+de sauvegarde de six lancements de `easy` (trois graines, avec et sans un
+recuit qui attend les tours), cette sélection exporte des politiques qui
+bouclent 0,80 et 0,78 de dix autres départs, contre 0,68 et 0,58 avec le seul
+tour depuis la ligne, pour un écart plus large de 0,6 et 0,4 point. Classés
+d'abord sans seuil, les départs exportaient, sur la graine qui ne boucle
+jamais le Red Bull Ring, la politique de 100 000 pas à +72 % : la plus sûre
+à Indianapolis, parce que la plus lente. Les tours
 depuis la ligne sont conduits seuls, les départs ensemble, d'une seule passe
 du réseau par pas : une ligne d'un lot diffère au dernier bit de la même
 ligne passée seule, et l'export rejoue au bit près le tour qui a choisi sa
