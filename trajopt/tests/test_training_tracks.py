@@ -712,6 +712,38 @@ def test_every_evaluation_drives_the_same_starts(track, vehicle_spec):
     assert len(set(first)) == 3
 
 
+def test_an_evaluation_leaves_the_training_it_watches_untouched(track, vehicle_spec):
+    """Evaluated or not, from the line or its starts, a run trains the same policy to the bit.
+
+    Which is what makes replaying a run's checkpoints a measure of how
+    another evaluation would have chosen among them.
+    """
+    import torch
+    from stable_baselines3 import PPO
+    from stable_baselines3.common.utils import set_random_seed
+    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+
+    from envs.rl_environment import RacingEnv, RLConfig
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    def train(starts: int | None) -> dict[str, torch.Tensor]:
+        set_random_seed(0)
+        env = VecNormalize(DummyVecEnv([lambda: RacingEnv(track, vehicle_spec, RLConfig(),
+                                                          enable_telemetry=False)]))
+        env.seed(0)
+        model = PPO("MlpPolicy", env, n_steps=64, batch_size=32, n_epochs=2, seed=0,
+                    device="cpu")
+        callback = None if starts is None else LapEvaluationCallback(
+            [track], vehicle_spec, None, eval_freq=64, starts=starts)
+        model.learn(256, callback=callback)
+        return model.policy.state_dict()
+
+    alone = train(None)
+    for starts in (0, 2):
+        evaluated = train(starts)
+        assert all(torch.equal(alone[key], evaluated[key]) for key in alone)
+
+
 def _laps(lap_times: dict[str, float | None], starts_lapped: dict[str, int]):
     """A `_drive` stand-in: each circuit's lap time from the line (None for no lap)
     and how many of its starts are lapped."""
