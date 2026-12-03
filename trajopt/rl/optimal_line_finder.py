@@ -124,8 +124,8 @@ class TrainingConfig:
     # lap from the line, and the share of them the worst training circuit
     # must lap before the gap chooses the exported policy -- see
     # LapEvaluationCallback.
-    eval_starts: int = 0
-    eval_start_lap_rate: float = 1.0
+    eval_starts: int = 10
+    eval_start_lap_rate: float = 0.8
 
     def __post_init__(self) -> None:
         if self.track_sampling not in TRACK_SAMPLINGS:
