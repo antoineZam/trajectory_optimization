@@ -256,6 +256,26 @@ au même virage du Red Bull Ring à chaque évaluation, une politique gardait
 sinon sa première, à 100 000 pas, et exportait Indianapolis à +137 % quand
 les suivantes le bouclaient à +25 %.
 
+Un tour depuis la ligne ne dit pas si la politique sait conduire : un tour
+est chaotique, et un même lancement boucle le Red Bull Ring à une évaluation
+et pas à la suivante. Avec `training.eval_starts`, chaque évaluation conduit
+aussi chaque circuit depuis autant de **départs aléatoires**, tirés comme à
+l'entraînement (n'importe où sur le tour, à n'importe quelle vitesse) et les
+mêmes à chaque évaluation, pour que deux évaluations ne diffèrent que par leur
+politique ; leur part bouclée est journalisée (`start_lap_rate`). Le classement
+devient : les tours bouclés depuis la ligne, puis la part de départs bouclés
+sur le circuit le moins sûr, **jusqu'à** `training.eval_start_lap_rate`, puis la
+part de checkpoints, puis l'écart moyen. Au-delà du seuil, l'écart décide :
+classer chaque départ reviendrait à suivre le bruit de dix départs. Les tours
+depuis la ligne sont conduits seuls, les départs ensemble, d'une seule passe
+du réseau par pas : une ligne d'un lot diffère au dernier bit de la même
+ligne passée seule, et l'export rejoue au bit près le tour qui a choisi sa
+politique. L'évaluation et l'export conduisent la moyenne de la politique sans
+passer par `predict` de SB3, sur un seul fil : 2,2 fois plus vite pour les
+mêmes tours. Ni l'un ni l'autre ne touche à l'entraînement : un lancement
+évalué ou non entraîne la même politique au bit près, si bien que rejouer ses
+points de sauvegarde mesure ce qu'une autre sélection y aurait choisi.
+
 À la fin d'un entraînement, l'export conduit un tour depuis la ligne sur
 chaque circuit, ceux tenus à l'écart compris, et écrit dans le répertoire
 Hydra du lancement un **rapport par circuit** : `report.md` et `report.json`
