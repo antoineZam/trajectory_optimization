@@ -120,6 +120,9 @@ class TrainingConfig:
     log_interval: int = 1        # ROLLOUTS between SB3 log dumps (not steps)
     save_freq: int = 50_000      # Timesteps between intermediate checkpoints (0 = off)
     eval_freq: int = 50_000      # Timesteps between evaluation laps (0 = off)
+    # Random starts driven on each circuit at every evaluation, besides the
+    # lap from the line -- see LapEvaluationCallback.
+    eval_starts: int = 0
 
     def __post_init__(self) -> None:
         if self.track_sampling not in TRACK_SAMPLINGS:
@@ -139,7 +142,7 @@ class TrainingConfig:
             "timesteps", "learning_rate", "n_steps", "batch_size", "n_epochs",
             "gamma", "gae_lambda", "clip_range", "ent_coef", "vf_coef",
             "max_grad_norm", "verbose", "tensorboard_log", "log_interval",
-            "save_freq", "eval_freq", "seed",
+            "save_freq", "eval_freq", "eval_starts", "seed",
             "track_sampling", "track_sampling_floor", "track_sampling_window",
             "action_std_final", "action_std_anneal_start", "action_std_anneal_lap_rate",
         ]
@@ -447,6 +450,14 @@ class LapEvaluationCallback(BaseCallback):
     `checkpoint_share` and `mean_gap_pct`, and the same under eval/held_out/
     over the circuits the policy never trains on.
 
+    One lap from the line says little of how the policy drives: a lap is
+    chaotic, and the same run laps a circuit at one evaluation and not at the
+    next. Given `starts`, each circuit is also driven from that many random
+    starts, as training draws them -- anywhere on the lap, at any speed --
+    and the same ones at every evaluation, so that two evaluations differ by
+    their policy and not by their draw. Their share lapped is logged per
+    circuit and over each group as `start_lap_rate`.
+
     Training curves are noisy and the last policy is not the best one, so the
     best evaluated so far is saved apart, with its observation statistics:
     most laps completed, then most checkpoints, then the smallest mean gap
@@ -465,8 +476,9 @@ class LapEvaluationCallback(BaseCallback):
         eval_freq: int,
         save_dir: str | None = None,
         held_out: Sequence[Track] = (),
+        starts: int = 0,
     ):
-        """Build one evaluation environment per circuit.
+        """Build the evaluation environments: one per circuit, and one per start.
 
         Args:
             tracks: The training circuits, which the best policy is chosen on.
@@ -475,16 +487,25 @@ class LapEvaluationCallback(BaseCallback):
             eval_freq: Timesteps between evaluations.
             save_dir: Where the best policy goes, or None not to keep it.
             held_out: Circuits never trained on, evaluated and logged apart.
+            starts: Random starts driven on each circuit besides the line.
 
         Raises:
-            ValueError: If there is no training circuit to choose the policy on.
+            ValueError: If there is no training circuit to choose the policy on,
+                or the starts are negative.
         """
         super().__init__()
         if not tracks:
             raise ValueError("the best policy is chosen on the training circuits; give one")
+        if starts < 0:
+            raise ValueError(f"starts must not be negative, got {starts}")
         cfg = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": False})
+        anywhere = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": True})
         circuits = [*tracks, *held_out]
         self._envs = [RacingEnv(track, spec, cfg, enable_telemetry=False) for track in circuits]
+        self.starts = starts
+        self._start_envs = [RacingEnv(track, spec, anywhere, enable_telemetry=False)
+                            for track in circuits for _ in range(starts)]
+        self._start_seeds = [seed for _ in circuits for seed in range(1, starts + 1)]
         self._held_out = {track.name for track in held_out}
         # The lap leaves the line at min_speed, and so does its reference.
         self._references = {
@@ -504,22 +525,25 @@ class LapEvaluationCallback(BaseCallback):
         return True
 
     def evaluate(self) -> dict[str, dict[str, float]]:
-        """One lap on every circuit, logged, and scored on the training ones.
+        """One lap on every circuit, and its starts, logged, and scored on the training ones.
 
-        Each lap is driven alone, as the export will replay it.
+        Each lap from the line is driven alone, as the export will replay it;
+        the starts, measured but never replayed, are driven abreast.
 
         Returns:
             Per circuit: `lap_completed` (0 or 1), `checkpoint_share` and, when
-            the lap was completed, `lap_time` and `gap_pct`.
+            the lap was completed, `lap_time` and `gap_pct`; with starts, the
+            share of them lapped, `start_lap_rate`.
         """
         training_env = self.model.get_env()
         normalizer = training_env if isinstance(training_env, VecNormalize) else None
         act = self._actions(normalizer)
         with single_threaded():
             infos = [self._drive(act, [env], [0])[0] for env in self._envs]
+            ends = self._drive(act, self._start_envs, self._start_seeds) if self.starts else []
 
         results: dict[str, dict[str, float]] = {}
-        for env, info in zip(self._envs, infos, strict=True):
+        for index, (env, info) in enumerate(zip(self._envs, infos, strict=True)):
             name = env.track.name
             result = {
                 "lap_completed": float(info["lap_completed"]),
@@ -528,6 +552,10 @@ class LapEvaluationCallback(BaseCallback):
             if info["lap_completed"]:
                 result["lap_time"] = float(info["lap_time"])
                 result["gap_pct"] = gap_to_reference(info["lap_time"], self._references[name])
+            if self.starts:
+                circuit_ends = ends[index * self.starts:(index + 1) * self.starts]
+                result["start_lap_rate"] = float(np.mean(
+                    [end["lap_completed"] for end in circuit_ends]))
             for key, value in result.items():
                 if key != "lap_time":
                     self.logger.record(f"eval/{name}/{key}", value)
@@ -536,10 +564,10 @@ class LapEvaluationCallback(BaseCallback):
         trained = {name: r for name, r in results.items() if name not in self._held_out}
         held_out = {name: r for name, r in results.items() if name in self._held_out}
         completion, share, gaps = self._record_summary("eval", trained)
-        summary = _describe_laps(trained)
+        summary = _describe_laps(trained, self.starts)
         if held_out:
             self._record_summary("eval/held_out", held_out)
-            summary += f" | held out: {_describe_laps(held_out)}"
+            summary += f" | held out: {_describe_laps(held_out, self.starts)}"
         print(f"EVAL at {self.num_timesteps:,} steps: {summary}")
 
         # The gap breaks ties over the circuits lapped, even when one is not:
@@ -580,14 +608,18 @@ class LapEvaluationCallback(BaseCallback):
         self.logger.record(f"{prefix}/checkpoint_share", share)
         if gaps:
             self.logger.record(f"{prefix}/mean_gap_pct", float(np.mean(gaps)))
+        if self.starts:
+            self.logger.record(f"{prefix}/start_lap_rate", float(np.mean(
+                [r["start_lap_rate"] for r in results.values()])))
         return completion, share, gaps
 
 
-def _describe_laps(results: dict[str, dict[str, float]]) -> str:
-    """Each circuit's evaluation lap in a few words: its gap, or how far it got."""
+def _describe_laps(results: dict[str, dict[str, float]], starts: int = 0) -> str:
+    """Each circuit's evaluation lap in a few words: its gap or how far it got, and its starts."""
     return ", ".join(
-        f"{name} {r['gap_pct']:+.1f} %" if "gap_pct" in r
-        else f"{name} {100 * r['checkpoint_share']:.0f} % of the lap"
+        (f"{name} {r['gap_pct']:+.1f} %" if "gap_pct" in r
+         else f"{name} {100 * r['checkpoint_share']:.0f} % of the lap")
+        + (f" ({round(r['start_lap_rate'] * starts)}/{starts} starts)" if starts else "")
         for name, r in results.items()
     )
 
@@ -906,6 +938,7 @@ def train_and_export(
         evaluation = LapEvaluationCallback(
             tracks, spec, env_cfg, eval_freq=cfg.eval_freq,
             save_dir=os.path.join(model_dir, "best"), held_out=held_out,
+            starts=cfg.eval_starts,
         )
         callbacks.append(evaluation)
     if cfg.save_freq > 0:

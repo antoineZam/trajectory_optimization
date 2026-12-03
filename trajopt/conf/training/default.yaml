@@ -71,3 +71,7 @@ tensorboard_log: ./tb_logs  # Learning curves; view with: tensorboard --logdir t
 log_interval: 1            # ROLLOUTS between log dumps, not steps. 1 = one curve point per update.
 save_freq: 50000            # Timesteps between intermediate checkpoints (0 = off)
 eval_freq: 50000            # Timesteps between evaluation laps on every circuit (0 = off)
+# Random starts driven on each circuit at every evaluation, besides the lap
+# from the line, anywhere on the lap and at any speed as training draws them,
+# the same ones every time. Their share lapped is logged as start_lap_rate.
+eval_starts: 0

@@ -660,11 +660,76 @@ def test_held_out_circuits_are_logged_apart_and_choose_nothing(
     assert len(saved) == 1, "the held-out circuit must not choose the policy"
 
 
+def test_the_random_starts_are_driven_and_logged(track, vehicle_spec):
+    """Each circuit's share of starts lapped, apart from its lap from the line."""
+    from dataclasses import replace
+
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10, starts=4,
+                                     held_out=[replace(track, name="unseen")])
+    _, recorded, _ = _evaluation_model(callback)
+    driven: list[tuple[str, bool, int]] = []
+
+    def drive(act, envs, seeds):
+        driven.extend((env.track.name, env.cfg.randomize_reset, seed)
+                      for env, seed in zip(envs, seeds, strict=True))
+        # From the line every lap ends; of the starts, the odd seeds lap.
+        return [{"lap_completed": not env.cfg.randomize_reset or seed % 2 == 1,
+                 "checkpoint_share": 1.0, "lap_time": 30.0}
+                for env, seed in zip(envs, seeds, strict=True)]
+
+    callback._drive = drive  # type: ignore[method-assign]
+    results = callback.evaluate()
+
+    assert sorted(driven) == sorted(
+        [("oval", False, 0), ("unseen", False, 0)]
+        + [(name, True, seed) for name in ("oval", "unseen") for seed in (1, 2, 3, 4)])
+    assert results["oval"]["start_lap_rate"] == 0.5
+    assert recorded["eval/oval/start_lap_rate"] == 0.5
+    assert recorded["eval/start_lap_rate"] == 0.5
+    assert recorded["eval/held_out/start_lap_rate"] == 0.5
+    assert results["oval"]["lap_completed"] == 1.0, "the line is driven apart from the starts"
+
+
+def test_every_evaluation_drives_the_same_starts(track, vehicle_spec):
+    """Two evaluations of one policy differ by nothing; its starts differ from each other."""
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10, starts=3)
+    _evaluation_model(callback)
+    callback._actions = lambda _: lambda obs: np.stack(  # type: ignore[method-assign]
+        [np.full(len(obs), 0.4), np.tanh(obs[:, 5] - obs[:, 6])], axis=1)
+
+    def ends() -> list[tuple[int, float]]:
+        return [(env.step_count, env.state.x) for env in callback._start_envs]
+
+    callback.evaluate()
+    first = ends()
+    callback.evaluate()
+
+    assert ends() == first
+    assert len(set(first)) == 3
+
+
 def test_evaluation_needs_a_training_circuit(track, vehicle_spec):
     from rl.optimal_line_finder import LapEvaluationCallback
 
     with pytest.raises(ValueError, match="training circuits"):
         LapEvaluationCallback([], vehicle_spec, None, eval_freq=10, held_out=[track])
+
+
+def test_negative_starts_are_refused(track, vehicle_spec):
+    from rl.optimal_line_finder import LapEvaluationCallback
+
+    with pytest.raises(ValueError, match="starts"):
+        LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10, starts=-1)
+
+
+def test_the_starts_are_read_from_the_config():
+    from rl.optimal_line_finder import TrainingConfig
+
+    assert TrainingConfig.from_dict({"eval_starts": 10}).eval_starts == 10
 
 
 def test_evaluation_runs_every_eval_freq_steps(track, vehicle_spec):
