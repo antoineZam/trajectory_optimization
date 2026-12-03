@@ -33,6 +33,7 @@ from stable_baselines3.common.callbacks import (
     CheckpointCallback,
 )
 from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.policies import ActorCriticPolicy, BasePolicy
 from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import (
     DummyVecEnv,
@@ -43,6 +44,7 @@ from stable_baselines3.common.vec_env import (
 
 from envs.rl_environment import RacingEnv, RLConfig
 from physics.physics_engine import VehicleSpec, get_gear_speed_info
+from rl.evaluation import Actions, mean_actions, run_episodes, single_threaded
 from utils.lap_sim import gap_to_reference, reference_lap
 from utils.report import LapReport, lap_report, plot_speed_profile, write_report
 from utils.track import Track, load_track_json
@@ -514,16 +516,20 @@ class LapEvaluationCallback(BaseCallback):
     def evaluate(self) -> dict[str, dict[str, float]]:
         """One lap on every circuit, logged, and scored on the training ones.
 
+        Each lap is driven alone, as the export will replay it.
+
         Returns:
             Per circuit: `lap_completed` (0 or 1), `checkpoint_share` and, when
             the lap was completed, `lap_time` and `gap_pct`.
         """
         training_env = self.model.get_env()
         normalizer = training_env if isinstance(training_env, VecNormalize) else None
+        act = self._actions(normalizer)
+        with single_threaded():
+            infos = [self._drive(act, [env], [0])[0] for env in self._envs]
 
         results: dict[str, dict[str, float]] = {}
-        for env in self._envs:
-            info = self._drive(env, normalizer)
+        for env, info in zip(self._envs, infos, strict=True):
             name = env.track.name
             result = {
                 "lap_completed": float(info["lap_completed"]),
@@ -560,18 +566,14 @@ class LapEvaluationCallback(BaseCallback):
                     normalizer.save(os.path.join(self.save_dir, "best_vec_normalize.pkl"))
         return results
 
-    def _drive(self, env: RacingEnv, normalizer: VecNormalize | None) -> dict[str, Any]:
-        """Drive one deterministic lap from the line; return the episode's final info."""
-        obs, _ = env.reset(seed=0)
-        while True:
-            # The policy sees observations scaled as in training.
-            seen = obs
-            if normalizer is not None:
-                seen = cast(np.ndarray, normalizer.normalize_obs(obs))
-            action, _ = self.model.predict(seen, deterministic=True)
-            obs, _, terminated, truncated, info = env.step(action)
-            if terminated or truncated:
-                return info
+    def _actions(self, normalizer: VecNormalize | None) -> Actions:
+        """The current policy's deterministic actions, on observations scaled as in training."""
+        return _mean_actions(self.model.policy, normalizer)
+
+    def _drive(self, act: Actions, envs: Sequence[RacingEnv],
+               seeds: Sequence[int]) -> list[dict[str, Any]]:
+        """Drive an episode on each environment, abreast; return their final infos."""
+        return [episode.info for episode in run_episodes(act, envs, seeds)]
 
     def _record_summary(
         self, prefix: str, results: dict[str, dict[str, float]]
@@ -598,6 +600,14 @@ def _describe_laps(results: dict[str, dict[str, float]]) -> str:
         else f"{name} {100 * r['checkpoint_share']:.0f} % of the lap"
         for name, r in results.items()
     )
+
+
+def _mean_actions(policy: BasePolicy, normalizer: VecNormalize | None) -> Actions:
+    """A policy's deterministic actions, on observations scaled by its training statistics."""
+    if normalizer is None:
+        return mean_actions(cast(ActorCriticPolicy, policy))
+    return mean_actions(cast(ActorCriticPolicy, policy),
+                        lambda obs: cast(np.ndarray, normalizer.normalize_obs(obs)))
 
 
 def load_tracks(

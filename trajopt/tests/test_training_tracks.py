@@ -529,8 +529,8 @@ def test_the_noise_schedule_is_read_from_the_config():
             cfg.action_std_anneal_lap_rate) == (0.05, 0.6, 0.5)
 
 
-def _evaluation_model(drive):
-    """A stand-in for PPO: `drive` picks the action, saves are recorded."""
+def _evaluation_model(callback, drive=lambda: np.zeros(2)):
+    """A stand-in for PPO, set on the callback: `drive` picks the action, saves are recorded."""
     from types import SimpleNamespace
 
     recorded: dict[str, float] = {}
@@ -538,10 +538,11 @@ def _evaluation_model(drive):
     model = SimpleNamespace(
         num_timesteps=0,
         logger=SimpleNamespace(record=lambda key, value: recorded.__setitem__(key, value)),
-        predict=lambda obs, deterministic: (drive(), None),
         save=saved.append,
         get_env=lambda: None,
     )
+    callback.init_callback(model)
+    callback._actions = lambda _: lambda obs: np.stack([drive() for _ in obs])
     return model, recorded, saved
 
 
@@ -554,8 +555,7 @@ def test_an_evaluation_lap_is_scored_against_the_reference(track, vehicle_spec, 
                                      save_dir=str(tmp_path))
     env = callback._envs[0]
     controller = PurePursuitController(track, vehicle_spec)
-    model, recorded, saved = _evaluation_model(lambda: controller.act(env.state))
-    callback.init_callback(model)  # type: ignore[arg-type]
+    _, recorded, saved = _evaluation_model(callback, lambda: controller.act(env.state))
 
     results = callback.evaluate()
 
@@ -575,10 +575,9 @@ def test_a_worse_evaluation_does_not_replace_the_best_policy(track, vehicle_spec
     env = callback._envs[0]
     controller = PurePursuitController(track, vehicle_spec)
     lapping = True
-    model, recorded, saved = _evaluation_model(
-        lambda: controller.act(env.state) if lapping else np.array([-1.0, 0.0])
+    _, recorded, saved = _evaluation_model(
+        callback, lambda: controller.act(env.state) if lapping else np.array([-1.0, 0.0])
     )
-    callback.init_callback(model)  # type: ignore[arg-type]
 
     callback.evaluate()
     lapping = False
@@ -602,14 +601,14 @@ def test_a_faster_lap_wins_while_another_circuit_is_still_unlapped(
 
     callback = LapEvaluationCallback([track, replace(track, name="hard")], vehicle_spec,
                                      None, eval_freq=10, save_dir=str(tmp_path))
-    model, recorded, saved = _evaluation_model(lambda: np.zeros(2))
-    callback.init_callback(model)  # type: ignore[arg-type]
+    _, recorded, saved = _evaluation_model(callback)
     crash = {"lap_completed": False, "checkpoint_share": 0.14}
     lap_time = 90.0
-    callback._drive = lambda env, _: (  # type: ignore[method-assign]
+    callback._drive = lambda act, envs, seeds: [  # type: ignore[method-assign]
         {"lap_completed": True, "checkpoint_share": 1.0, "lap_time": lap_time}
         if env.track.name == "oval" else crash
-    )
+        for env in envs
+    ]
 
     callback.evaluate()
     assert len(saved) == 1
@@ -639,12 +638,13 @@ def test_held_out_circuits_are_logged_apart_and_choose_nothing(
     callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10,
                                      save_dir=str(tmp_path),
                                      held_out=[replace(track, name="unseen")])
-    model, recorded, saved = _evaluation_model(lambda: np.zeros(2))
-    callback.init_callback(model)  # type: ignore[arg-type]
+    _, recorded, saved = _evaluation_model(callback)
     lap = {"lap_completed": True, "checkpoint_share": 1.0, "lap_time": 30.0}
     crash = {"lap_completed": False, "checkpoint_share": 0.5}
     lapped = {"oval"}
-    callback._drive = lambda env, _: lap if env.track.name in lapped else crash  # type: ignore[method-assign]
+    callback._drive = lambda act, envs, seeds: [  # type: ignore[method-assign]
+        lap if env.track.name in lapped else crash for env in envs
+    ]
 
     callback.evaluate()
     assert recorded["eval/completion_rate"] == 1.0
@@ -671,8 +671,7 @@ def test_evaluation_runs_every_eval_freq_steps(track, vehicle_spec):
     from rl.optimal_line_finder import LapEvaluationCallback
 
     callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=100)
-    model, recorded, _ = _evaluation_model(lambda: np.array([-1.0, 0.0]))
-    callback.init_callback(model)  # type: ignore[arg-type]
+    model, recorded, _ = _evaluation_model(callback)
     evaluations = []
     callback.evaluate = lambda: evaluations.append(model.num_timesteps)  # type: ignore[method-assign]
 
