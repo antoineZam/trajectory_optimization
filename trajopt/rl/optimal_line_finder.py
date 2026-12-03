@@ -56,16 +56,6 @@ DEFAULT_N_ENVS = min(mp.cpu_count(), 8)
 # shared by a 1.9 km and a 7 km circuit; a spatial step can.
 DEFAULT_ARC_STEP = 1.0
 
-# Evaluation laps attempted per track before exporting the best one.
-#
-# One is enough as things stand: the export forces `randomize_reset` off and
-# asks the policy for deterministic actions, so every attempt replays the same
-# lap -- ten attempts on twelve circuits printed twelve groups of ten identical
-# lines and cost ten times the evaluation. Raise it only alongside a source of
-# variation, such as a randomised start.
-EXPORT_ATTEMPTS = 1
-
-
 # How a multi-circuit run draws each episode's circuit, see TrainingConfig.
 TRACK_SAMPLINGS = ("uniform", "failure")
 
@@ -938,49 +928,40 @@ def train_and_export(
 
     print("\nTRAINING COMPLETED")
 
-    # Save model and normalization stats
+    # Save model and normalization stats. The statistics outlive the workers:
+    # the export scales its observations as the policy saw them in training.
     model.save(os.path.join(model_dir, "ppo_racing"))
-    if isinstance(env, VecNormalize):
-        env.save(os.path.join(model_dir, "vec_normalize.pkl"))
+    normalizer = env if isinstance(env, VecNormalize) else None
+    if normalizer is not None:
+        normalizer.save(os.path.join(model_dir, "vec_normalize.pkl"))
     print(f"Model saved to {model_dir}/")
-
-    # Copy the observation statistics before closing the training env: the
-    # policy was trained on normalised observations and the export has to feed
-    # it the same scaling.
-    obs_rms = env.obs_rms if isinstance(env, VecNormalize) else None
-    clip_obs = float(env.clip_obs) if isinstance(env, VecNormalize) else 10.0
     env.close()
 
     # Export the best evaluated policy rather than the last one
+    policy = model.policy
     if evaluation is not None and evaluation.best_model_path is not None:
-        model = PPO.load(evaluation.best_model_path, device="auto")
+        policy = PPO.load(evaluation.best_model_path, device="auto").policy
         best_stats = os.path.join(os.path.dirname(evaluation.best_model_path),
                                   "best_vec_normalize.pkl")
-        if obs_rms is not None and os.path.exists(best_stats):
+        if normalizer is not None and os.path.exists(best_stats):
             with open(best_stats, "rb") as handle:
-                obs_rms = pickle.load(handle).obs_rms
+                normalizer = pickle.load(handle)
         print(f"\nExporting the best evaluated policy, kept in {evaluation.best_model_path}")
+    act = _mean_actions(policy, normalizer)
 
     # The held-out circuits too: what the policy does on a circuit it has
     # never seen is the generalisation the multi-circuit training is for.
-    circuits = [(path, track, False) for path, track in zip(paths, tracks, strict=True)]
-    circuits += [(path, track, True) for path, track in zip(held_out_paths, held_out, strict=True)]
+    circuits = [(track, False) for track in tracks] + [(track, True) for track in held_out]
     print(f"\nExporting a racing line on each of the {len(circuits)} track(s), "
           f"{len(held_out)} of them held out of training...")
+    # The start is on the line: the exported trajectory has to be a
+    # comparable lap, not one begun from a random point.
+    line_cfg = RLConfig.from_dict({**(env_cfg or {}), "randomize_reset": False})
     trajectories: dict[str, np.ndarray] = {}
     reports: list[LapReport] = []
-    for track_path, track, unseen in circuits:
-        traj, lap_completed, checkpoints_hit, num_checkpoints = _export_best_lap(
-            model=model,
-            track_path=track_path,
-            track_name=track.name,
-            vehicle_cfg=veh_cfg,
-            env_cfg=env_cfg,
-            seed=cfg.seed,
-            arc_step=arc_step,
-            obs_rms=obs_rms,
-            clip_obs=clip_obs,
-        )
+    for track, unseen in circuits:
+        racing_env = RacingEnv(track, spec, line_cfg, enable_telemetry=True)
+        traj, info = _export_lap(act, racing_env)
 
         destination = _trajectory_path(
             out_path, track.name, single=len(tracks) == 1 and not unseen
@@ -990,8 +971,9 @@ def train_and_export(
         trajectories[track.name] = traj
 
         reference = reference_lap(spec, track, start_speed=float(traj[0, 2]))
-        report = lap_report(spec, track, traj, lap_completed, checkpoints_hit, num_checkpoints,
-                            RLConfig.from_dict(env_cfg).dt, reference, held_out=unseen)
+        report = lap_report(spec, track, traj, bool(info["lap_completed"]),
+                            int(info["checkpoints_hit"]), racing_env.num_checkpoints,
+                            line_cfg.dt, reference, held_out=unseen)
         reports.append(report)
         print(f"  {track.name:22s} {len(traj):5d} points, {report.status()} -> {destination}")
         if report_dir is not None:
@@ -1025,144 +1007,38 @@ def _trajectory_path(out_path: str, track_name: str, single: bool) -> Path:
     return base.with_name(f"{base.stem}_{track_name}{base.suffix}")
 
 
-def _export_best_lap(
-    model: PPO,
-    track_path: str,
-    track_name: str,
-    vehicle_cfg: dict,
-    env_cfg: dict | None,
-    seed: int,
-    arc_step: float,
-    obs_rms=None,
-    clip_obs: float = 10.0,
-    attempts: int = EXPORT_ATTEMPTS,
-) -> tuple[np.ndarray, bool, int, int]:
-    """Drive the trained policy on one track and keep its best lap.
+def _export_lap(act: Actions, env: RacingEnv) -> tuple[np.ndarray, dict[str, Any]]:
+    """Drive the policy's lap from the line as its evaluation did, and keep the path.
+
+    The lap is driven alone, through the forward pass the evaluation used, so
+    that it is the lap that chose the policy, to the bit.
 
     Args:
-        model: The trained policy.
-        track_path: Track JSON to drive.
-        track_name: Track name, for the progress lines.
-        vehicle_cfg: Vehicle configuration dictionary.
-        env_cfg: RLConfig overrides; the start is forced onto the line.
-        seed: Seed for the evaluation environment.
-        arc_step: Metres between interpolated centerline samples.
-        obs_rms: Observation statistics from training, or None if the training
-            environment was not normalised.
-        clip_obs: Observation clipping threshold used during training.
-        attempts: Laps to try before settling for the best incomplete run.
+        act: The policy, see `_mean_actions`.
+        env: The circuit, its start on the line.
 
     Returns:
-        The trajectory as an (N, 3) array of x, y, speed; whether a lap was
-        completed; how many checkpoints the exported run hit; and how many
-        the lap has.
+        The path driven, one row per step: x, y and speed at the step's
+        start; and the episode's final info.
     """
-    raw_eval_env = DummyVecEnv([
-        make_env_factory(
-            track_paths=track_path,
-            vehicle_cfg=vehicle_cfg,
-            arc_step=arc_step,
-            enable_telemetry=True,
-            # Deterministic start on the line: the exported trajectory has to
-            # be a comparable lap, not one begun from a random point.
-            env_cfg={**(env_cfg or {}), "randomize_reset": False},
-            seed=seed,
-        )
-    ])
-
-    # Normalise observations with the training statistics; rewards are not
-    # normalised for evaluation.
-    eval_env: VecEnv
-    if obs_rms is not None:
-        eval_env = VecNormalize(
-            raw_eval_env, norm_obs=True, norm_reward=False, clip_obs=clip_obs
-        )
-        eval_env.obs_rms = obs_rms
-        eval_env.training = False
-    else:
-        eval_env = raw_eval_env
-
-    # envs[0] is a Monitor wrapper; .unwrapped reaches the RacingEnv.
-    racing_env = raw_eval_env.envs[0].unwrapped
-    assert isinstance(racing_env, RacingEnv)
-
-    best_trajectory = None
-    best_score = None
-
-    for attempt in range(attempts):
-        # The observation space is a Box, so the vec env yields plain arrays.
-        obs = cast(np.ndarray, eval_env.reset())
-        xs, ys, vs = [], [], []
-
-        def _record() -> None:
-            s = racing_env.state
-            xs.append(s.x)
-            ys.append(s.y)
-            vs.append(float(np.hypot(s.vx, s.vy)))
-
-        _record()  # starting state
-
-        while True:
-            action, _ = model.predict(obs, deterministic=True)
-            step_obs, reward, dones, infos = eval_env.step(action)
-            obs = cast(np.ndarray, step_obs)
-
-            if dones[0]:
-                # DummyVecEnv auto-resets on done, so by the time control
-                # returns here racing_env.state, .checkpoints_hit and
-                # .lap_completed already describe the NEXT episode. Reading
-                # them after the loop is why every attempt reported 0
-                # checkpoints and lap_completed False, which made
-                # `checkpoints_hit > best_checkpoints` permanently false,
-                # left best_trajectory as None, and still exported the raw
-                # xs/ys/vs of the last attempt -- whose final point was the
-                # reset state, visible as [120.0, 0.0, 5.0] in the shipped
-                # optimal_traj.npy. The episode results survive only here.
-                checkpoints_hit = int(infos[0].get("checkpoints_hit", 0))
-                lap_completed = bool(infos[0].get("lap_completed", False))
-                break
-
-            _record()
-
-        print(f"  {track_name}: lap {attempt + 1}/{attempts}: "
-              f"{checkpoints_hit}/{racing_env.num_checkpoints} checkpoints, "
-              f"{'LAP COMPLETED!' if lap_completed else 'incomplete'}, {len(xs)} points")
-
-        # Prefer a completed lap, then more checkpoints, then a faster run.
-        score = (lap_completed, checkpoints_hit, -len(xs))
-        if best_score is None or score > best_score:
-            best_score = score
-            best_trajectory = (xs, ys, vs, lap_completed, checkpoints_hit)
-
-        if lap_completed:
-            break
-
-    if best_trajectory is None:
-        raise RuntimeError(
-            f"Evaluation produced no trajectory at all on {track_name}. The "
-            "trained model is saved; re-run the export separately."
-        )
-
-    xs, ys, vs, lap_completed, checkpoints_hit = best_trajectory
-    if not lap_completed:
+    with single_threaded():
+        (episode,) = run_episodes(act, [env], [0], trace=True)
+    trace, info = cast(np.ndarray, episode.trace), episode.info
+    print(f"  {env.track.name}: {info['checkpoints_hit']}/{env.num_checkpoints} checkpoints, "
+          f"{'LAP COMPLETED!' if info['lap_completed'] else 'incomplete'}, {len(trace)} points")
+    if not info["lap_completed"]:
         print(
-            f"  WARNING: no completed lap on {track_name} in {attempts} attempt(s). "
-            f"Exporting the best run ({checkpoints_hit}/"
-            f"{racing_env.num_checkpoints} checkpoints, {len(xs)} points). "
-            "This is NOT an optimal racing line -- treat it as a diagnostic trace."
+            f"  WARNING: no completed lap on {env.track.name}. Exporting the run as "
+            "driven. This is NOT an optimal racing line -- treat it as a diagnostic trace."
         )
 
-    if racing_env.telemetry:
-        racing_env.telemetry.save_summaries()
+    if env.telemetry:
+        env.telemetry.save_summaries()
         try:
-            racing_env.telemetry.export_csv()
+            env.telemetry.export_csv()
         except ImportError:
             print("   Note: Install pandas for CSV export")
-
-    eval_env.close()
-
-    traj = np.stack([np.array(xs), np.array(ys), np.array(vs)], axis=1)
-    return traj, lap_completed, checkpoints_hit, racing_env.num_checkpoints
+    return trace, info
 
 
 def _print_training_info(

@@ -1,107 +1,52 @@
 """Trajectory export contract.
 
-The export loop read its results from the environment *after* the episode
-ended, but DummyVecEnv auto-resets on done, so it was reading the next
-episode's freshly-zeroed state. Every attempt reported 0 checkpoints and
-lap_completed False, `best_trajectory` stayed None, and the file shipped
-anyway with the reset state as its last point.
+The export once drove its lap through a DummyVecEnv and read the car after
+the episode ended, by which time the auto-reset had zeroed it: every attempt
+reported 0 checkpoints, and the file shipped with the reset pose as its last
+point. It now drives the environment itself, as the evaluation does.
 """
 from __future__ import annotations
 
-import numpy as np
-import yaml
-from stable_baselines3.common.vec_env import DummyVecEnv
+import pytest
+from stable_baselines3 import PPO
+from stable_baselines3.common.logger import configure
 
-from conftest import TRACK_PATH, VEHICLE_CONF
 from controllers.pure_pursuit import PurePursuitController
+from envs.rl_environment import RacingEnv, RLConfig
+from rl.optimal_line_finder import LapEvaluationCallback, _export_lap, _mean_actions
+from utils.report import lap_report
 
 
-def _vec_env():
-    from rl.optimal_line_finder import make_env_factory
+def test_the_export_replays_the_lap_its_evaluation_drove(track, vehicle_spec):
+    """Same policy: the same lap, step for step.
 
-    with VEHICLE_CONF.open(encoding="utf-8") as handle:
-        vehicle_cfg = yaml.safe_load(handle)
-
-    return DummyVecEnv([
-        make_env_factory(
-            track_paths=str(TRACK_PATH),
-            vehicle_cfg=vehicle_cfg,
-            enable_telemetry=False,
-            seed=0,
-        )
-    ])
-
-
-def test_episode_results_survive_the_auto_reset():
-    """On the terminal step, results must be read from info, not from the env.
-
-    Drives a full lap with the reference controller through a DummyVecEnv and
-    checks that the terminal info reports the lap, while the env object itself
-    has already been reset -- which is exactly why reading it was wrong.
+    The policy is chosen on its evaluation lap and the report measures the
+    exported one. Driven apart -- in another batch, through another forward
+    pass -- the chaos of a lap would make them two laps.
     """
-    vec_env = _vec_env()
-    racing_env = vec_env.envs[0].unwrapped
-    controller = PurePursuitController(racing_env.track, racing_env.vehicle_spec)
+    env = RacingEnv(track, vehicle_spec, RLConfig(randomize_reset=False), enable_telemetry=False)
+    model = PPO("MlpPolicy", env, seed=0, device="cpu")
+    model.set_logger(configure(None, []))
+    callback = LapEvaluationCallback([track], vehicle_spec, None, eval_freq=10)
+    callback.init_callback(model)
 
-    vec_env.reset()
-    terminal_info = None
-    for _ in range(racing_env.max_steps):
-        action = controller.act(racing_env.state)
-        _, _, dones, infos = vec_env.step(np.array([action]))
-        if dones[0]:
-            terminal_info = infos[0]
-            break
+    evaluated = callback.evaluate()["oval"]
+    trace, info = _export_lap(_mean_actions(model.policy, None), env)
 
-    assert terminal_info is not None, "the reference lap never terminated"
-
-    # The lap did happen, and info is the only place that still says so.
-    assert terminal_info["lap_completed"] is True
-    assert terminal_info["checkpoints_hit"] == racing_env.num_checkpoints
-
-    # The env has been auto-reset: reading it here is what produced 0.
-    assert racing_env.checkpoints_hit == set()
-    assert racing_env.lap_completed is False
-
-    vec_env.close()
+    lap = callback._envs[0]
+    assert info["checkpoint_share"] == evaluated["checkpoint_share"]
+    assert len(trace) == lap.step_count > 10
+    assert (env.state.x, env.state.y, env.state.vx) == (lap.state.x, lap.state.y, lap.state.vx)
 
 
-def test_recorded_trajectory_excludes_the_reset_state():
-    """The last recorded point must be on the driven path, not the reset pose.
+def test_the_report_times_the_exported_lap_as_it_was_driven(env: RacingEnv):
+    """One row per step: the report's lap time is the episode's."""
+    controller = PurePursuitController(env.track, env.vehicle_spec)
 
-    `data/optimal_traj.npy` used to end with [120.0, 0.0, 5.0] -- the reset
-    position and reset speed -- because the state was sampled after the
-    auto-reset had already happened.
-    """
-    vec_env = _vec_env()
-    racing_env = vec_env.envs[0].unwrapped
-    controller = PurePursuitController(racing_env.track, racing_env.vehicle_spec)
+    trace, info = _export_lap(lambda _: controller.act(env.state)[None], env)
+    report = lap_report(env.vehicle_spec, env.track, trace, info["lap_completed"],
+                        info["checkpoints_hit"], env.num_checkpoints, env.cfg.dt)
 
-    reset_position = np.array(racing_env.track.centerline[0])
-
-    vec_env.reset()
-    xs, ys, vs = [], [], []
-    for _ in range(racing_env.max_steps):
-        action = controller.act(racing_env.state)
-        _, _, dones, _ = vec_env.step(np.array([action]))
-        if dones[0]:
-            break
-        s = racing_env.state
-        xs.append(s.x)
-        ys.append(s.y)
-        vs.append(float(np.hypot(s.vx, s.vy)))
-
-    assert len(xs) > 100, f"only {len(xs)} points recorded"
-
-    # A completed lap returns near the start line, so proximity alone is not
-    # the tell -- the reset SPEED is. reset() always starts at 5.0 m/s, and a
-    # lapping car crosses the line far faster than that.
-    assert vs[-1] > 10.0, (
-        f"final recorded speed {vs[-1]:.2f} m/s looks like the reset state"
-    )
-    assert not (
-        np.allclose([xs[-1], ys[-1]], reset_position, atol=1e-6)
-        and abs(vs[-1] - 5.0) < 1e-6
-    ), "final point is the reset state"
-
-    vec_env.close()
-
+    assert report.lap_completed
+    assert report.checkpoints == env.num_checkpoints
+    assert report.lap_time_s == pytest.approx(info["lap_time"])
