@@ -1114,6 +1114,10 @@ def _print_training_info(
     print(f"  Parallel environments: {cfg.n_envs}")
     if len(tracks) > 1:
         print(f"  Circuit draw: {cfg.track_sampling}")
+    if cfg.eval_freq > 0:
+        print(f"  Evaluation every {cfg.eval_freq:,} steps: the lap from the line"
+              + (f" and {cfg.eval_starts} random starts per circuit, sturdiness counted "
+                 f"up to {cfg.eval_start_lap_rate:.0%} of them" if cfg.eval_starts else ""))
     print(f"  Steps per env per update: {cfg.n_steps}")
     print(f"  Batch size: {cfg.batch_size}")
     print(f"  Effective samples per update: {cfg.n_envs * cfg.n_steps:,}")
