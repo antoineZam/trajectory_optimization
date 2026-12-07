@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 
+from utils.surveyed_tracks import SURVEYS, load_survey
 from utils.track import Track, load_track_json
 from utils.track_builder import Corner, Layout, Straight, build_centerline
 from utils.track_library import (
@@ -214,3 +215,20 @@ def test_centerline_distance_agrees_with_the_polygon(name: str, built_tracks: di
         assert (distance <= half_width) == track.is_point_inside_track(point), (
             f"{name}: {point} is {distance:.3f} m from the centerline"
         )
+
+
+def test_the_surveyed_geometry_builds_the_survey_where_there_is_one():
+    surveyed = build_track("hungaroring", arc_step=TEST_ARC_STEP, geometry="surveyed")
+    centerline, widths = load_survey("hungaroring")
+
+    assert np.array_equal(surveyed.centerline, centerline)
+    assert surveyed.width == pytest.approx(float(np.median(widths)))
+    assert "monaco_street" not in SURVEYS
+    unsurveyed = build_track("monaco_street", arc_step=TEST_ARC_STEP, geometry="surveyed")
+    schematic = build_track("monaco_street", arc_step=TEST_ARC_STEP)
+    assert np.array_equal(unsurveyed.centerline, schematic.centerline)
+
+
+def test_an_unknown_geometry_is_refused():
+    with pytest.raises(ValueError, match="unknown geometry"):
+        build_track("monza", geometry="satellite")

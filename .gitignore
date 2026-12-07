@@ -56,6 +56,7 @@ trajopt/multirun/
 
 # Keep the sample track, ignore any other generated tracks
 trajopt/data/tracks/*.json
+trajopt/data/tracks/surveyed/
 !trajopt/data/tracks/sample_track.json
 
 # Telemetry (generated during training)

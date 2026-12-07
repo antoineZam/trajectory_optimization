@@ -16,7 +16,7 @@ from omegaconf import OmegaConf
 from conftest import TRACK_PATH, VEHICLE_CONF
 from main import resolve_eval_tracks, resolve_training_tracks
 from rl.optimal_line_finder import _trajectory_path, load_tracks, make_env_factory
-from utils.track_library import LAYOUTS, layouts_with_tags
+from utils.track_library import LAYOUTS, build_track, layouts_with_tags
 
 
 def _cfg(tmp_path, **paths):
@@ -114,6 +114,27 @@ def test_a_mistyped_track_file_fails_before_training(tmp_path):
     """A typo in a path must not surface after the training banner."""
     with pytest.raises(FileNotFoundError, match="not found"):
         resolve_training_tracks(_cfg(tmp_path, tracks=["data/tracks/typo.json"]))
+
+
+def test_the_surveyed_geometry_is_generated_apart(tmp_path):
+    """Both geometries name their circuits alike, so they cannot share files.
+
+    A circuit with no survey is built from its layout.
+    """
+    paths = resolve_training_tracks(
+        _cfg(tmp_path, tracks=["red_bull_ring", "monaco_street"], geometry="surveyed")
+    )
+
+    assert [Path(p).parent for p in paths] == [tmp_path / "surveyed"] * 2
+    assert not (tmp_path / "red_bull_ring.json").exists()
+    ring, monaco = (load_tracks([p])[0] for p in paths)
+    assert ring.width == build_track("red_bull_ring", geometry="surveyed").width
+    assert monaco.width == LAYOUTS["monaco_street"].width
+
+
+def test_an_unknown_geometry_fails_before_training(tmp_path):
+    with pytest.raises(ValueError, match="paths.geometry='survey'"):
+        resolve_training_tracks(_cfg(tmp_path, tracks="library", geometry="survey"))
 
 
 def test_one_track_writes_the_configured_path():

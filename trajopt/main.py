@@ -25,7 +25,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from utils.run_logging import capture_console
 from utils.track import load_track_json, make_oval_track, save_track_json
-from utils.track_library import LAYOUTS, layouts_with_tags, write_library
+from utils.track_library import GEOMETRIES, LAYOUTS, layouts_with_tags, write_library
 from utils.visualization import plot_track, plot_trajectories
 
 
@@ -38,20 +38,47 @@ def ensure_sample_track(path: str) -> None:
         print(f"Sample track saved to {path}")
 
 
-def ensure_track_library(track_dir: str) -> None:
+def ensure_track_library(track_dir: str | Path, geometry: str = "schematic") -> None:
     """Generate the library track files if they are not there yet.
 
     The generated JSON is derived from `utils.track_library`, so it is not
-    committed -- the layouts are the source, the files are a build product.
+    committed -- the layouts and surveys are the source, the files a build
+    product.
 
     Args:
         track_dir: Directory the library is generated into.
+        geometry: Plan view the circuits are built in.
     """
     missing = [name for name in LAYOUTS if not (Path(track_dir) / f"{name}.json").exists()]
     if not missing:
         return
-    print(f"Generating {len(missing)} missing library track(s) in {track_dir}/")
-    write_library(track_dir)
+    print(f"Generating {len(missing)} missing {geometry} library track(s) in {track_dir}/")
+    write_library(track_dir, geometry)
+
+
+def library_dir(cfg: DictConfig) -> Path:
+    """Where the run's library tracks are generated.
+
+    Both geometries name their circuits alike, so each has its own directory:
+    `paths.track_dir` for the schematic one, a subdirectory named after any
+    other.
+
+    Args:
+        cfg: The resolved Hydra config.
+
+    Returns:
+        The directory.
+
+    Raises:
+        ValueError: If `paths.geometry` is not one of the library's geometries.
+    """
+    track_dir = Path(cfg.paths.get("track_dir", "data/tracks"))
+    geometry = cfg.paths.get("geometry", "schematic")
+    if geometry not in GEOMETRIES:
+        raise ValueError(
+            f"paths.geometry={geometry!r} is not one of: {', '.join(GEOMETRIES)}"
+        )
+    return track_dir if geometry == "schematic" else track_dir / geometry
 
 
 def resolve_training_tracks(cfg: DictConfig) -> list[str]:
@@ -121,11 +148,12 @@ def _resolve_track_set(cfg: DictConfig, key: str, spec) -> list[str]:
         ValueError: If the spec matches no track.
         FileNotFoundError: If a listed JSON path does not exist.
     """
-    track_dir = cfg.paths.get("track_dir", "data/tracks")
+    track_dir = library_dir(cfg)
+    geometry = cfg.paths.get("geometry", "schematic")
 
     def library_paths(names: list[str]) -> list[str]:
-        ensure_track_library(track_dir)
-        return [str(Path(track_dir) / f"{name}.json") for name in names]
+        ensure_track_library(track_dir, geometry)
+        return [str(track_dir / f"{name}.json") for name in names]
 
     if isinstance(spec, str):
         if spec == "library":
@@ -145,9 +173,9 @@ def _resolve_track_set(cfg: DictConfig, key: str, spec) -> list[str]:
             f"unknown track(s) in paths.{key}: {', '.join(unknown)}; "
             f"known layouts: {', '.join(LAYOUTS)}"
         )
-    ensure_track_library(track_dir)
+    ensure_track_library(track_dir, geometry)
     paths = [
-        name if name.endswith(".json") else str(Path(track_dir) / f"{name}.json")
+        name if name.endswith(".json") else str(track_dir / f"{name}.json")
         for name in names
     ]
 

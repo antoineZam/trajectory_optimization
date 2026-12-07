@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from utils.surveyed_tracks import SURVEYS, build_surveyed_track
 from utils.track import Track, resolution_for_arc_step, save_track_json
 from utils.track_builder import Corner, Layout, Straight, build_centerline
 
@@ -473,6 +474,10 @@ LAYOUTS: dict[str, Layout] = {
 # offset the reward is computed from.
 DEFAULT_ARC_STEP = 1.0
 
+# The plan views a circuit can be built in: the schematic layout above, or its
+# survey (`utils.surveyed_tracks`) where there is one.
+GEOMETRIES = ("schematic", "surveyed")
+
 
 def get_layout(name: str) -> Layout:
     """Look up a layout by name.
@@ -507,18 +512,29 @@ def layouts_with_tags(*tags: str) -> list[Layout]:
     return [layout for layout in LAYOUTS.values() if required <= set(layout.tags)]
 
 
-def build_track(name: str, arc_step: float = DEFAULT_ARC_STEP) -> Track:
-    """Build a `Track` from a library layout.
+def build_track(
+    name: str, arc_step: float = DEFAULT_ARC_STEP, geometry: str = "schematic"
+) -> Track:
+    """Build a library circuit's `Track`.
 
     Args:
         name: Layout name.
         arc_step: Target spacing in metres between interpolated centerline
             samples.
+        geometry: "schematic" builds the layout; "surveyed" builds the
+            circuit's survey, or the layout for a circuit that has none.
 
     Returns:
         The track, ready to drive.
+
+    Raises:
+        ValueError: If the geometry is not one of GEOMETRIES.
     """
+    if geometry not in GEOMETRIES:
+        raise ValueError(f"unknown geometry {geometry!r}; one of: {', '.join(GEOMETRIES)}")
     layout = get_layout(name)
+    if geometry == "surveyed" and name in SURVEYS:
+        return build_surveyed_track(name, arc_step)
     centerline, _ = build_centerline(layout)
     return Track(
         name=layout.name,
@@ -528,11 +544,12 @@ def build_track(name: str, arc_step: float = DEFAULT_ARC_STEP) -> Track:
     )
 
 
-def write_library(out_dir: str | Path) -> list[Path]:
+def write_library(out_dir: str | Path, geometry: str = "schematic") -> list[Path]:
     """Generate every library track as a JSON file.
 
     Args:
         out_dir: Directory to write into; created if missing.
+        geometry: Plan view to build the circuits in, as `build_track` takes it.
 
     Returns:
         The written paths, in library order.
@@ -542,7 +559,7 @@ def write_library(out_dir: str | Path) -> list[Path]:
 
     written = []
     for name in LAYOUTS:
-        track = build_track(name)
+        track = build_track(name, geometry=geometry)
         path = out_dir / f"{name}.json"
         save_track_json(track, str(path))
         written.append(path)
@@ -557,16 +574,17 @@ def main() -> None:
         default="data/tracks",
         help="Directory to write the track JSON files into (default: data/tracks)",
     )
+    parser.add_argument("--geometry", choices=GEOMETRIES, default="schematic")
     args = parser.parse_args()
 
-    for path in write_library(args.out):
+    for path in write_library(args.out, args.geometry):
         layout = get_layout(path.stem)
-        track = build_track(layout.name)
+        track = build_track(layout.name, geometry=args.geometry)
+        surveyed = args.geometry == "surveyed" and layout.name in SURVEYS
         print(
             f"{layout.name:22s} {track.lap_length:7.0f} m  "
-            f"{layout.num_corners:2d} corners  "
-            f"min radius {layout.min_radius:5.0f} m  "
-            f"width {layout.width:4.1f} m  -> {path}"
+            f"{'surveyed ' if surveyed else 'schematic'}  "
+            f"width {track.width:4.1f} m  -> {path}"
         )
 
 
