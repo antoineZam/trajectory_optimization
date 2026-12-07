@@ -1,0 +1,59 @@
+{
+  "about": "Fastest GT3 qualifying lap known on each real circuit the library reconstructs, in the 2024 balance of performance. They are what the simulator's optimum is held against: utils/real_laps.py loads them, and every run's report sets them beside its circuits.",
+  "laps": {
+    "red_bull_ring": {
+      "time_s": 87.921,
+      "event": "DTM 2024, Red Bull Ring, qualifying for race 2",
+      "driver": "Mirko Bortolotti",
+      "source": "https://en.endurance-info.com/auto/article/113733-title-his-sights-mirko-bortolotti-secures-pole-race-2-red-bull-ring"
+    },
+    "monza": {
+      "time_s": 104.774,
+      "event": "GT World Challenge Europe Endurance 2024, 3 Hours of Monza, Q3",
+      "driver": "Alessandro Pier Guidi",
+      "source": "https://gt-world-challenge-europe.com/news/2863/ferrari-on-pole-at-monza-as-af-corse-francorchamps-motors-dominates-qualifying"
+    },
+    "spa_francorchamps": {
+      "time_s": 133.718,
+      "event": "24 Hours of Spa 2024, Superpole",
+      "driver": "Franck Perera",
+      "source": "https://en.endurance-info.com/auto/article/112549-perera-secures-centenary-crowdstrike-24-hours-spa-superpole-grasser-racing"
+    },
+    "silverstone": {
+      "time_s": 116.569,
+      "event": "British GT 2024, Silverstone 500, qualifying",
+      "driver": "Sandy Mitchell",
+      "source": "https://www.britishgt.com/news/1156/silverstone-qualifying-records-smashed-as-optimum-and-mahiki-bag-pole-apiece"
+    },
+    "catalunya": {
+      "time_s": 99.091,
+      "event": "GT World Challenge Europe Sprint 2024, Barcelona, Q1",
+      "driver": "Patrick Kujala",
+      "source": "https://gt-world-challenge-europe.com/images/News%202024/GTWCEU_GT3%20BAR_Q1_ResultList_1-0.pdf"
+    },
+    "hockenheim": {
+      "time_s": 97.349,
+      "event": "GT World Challenge Europe Sprint 2024, Hockenheim, Q1",
+      "driver": "Eliseo Donno",
+      "source": "https://www.gt-world-challenge-europe.com/news/2835/silver-sensation-donno-takes-hockenheim-pole-for-af-corse-ferrari"
+    },
+    "zandvoort": {
+      "time_s": 92.78,
+      "event": "DTM 2024, Zandvoort, qualifying",
+      "driver": "Maximilian Paul",
+      "source": "https://en.endurance-info.com/auto/article/112238-surprise-zandvoort-paul-secures-first-pole-dtm"
+    },
+    "hungaroring": {
+      "time_s": 102.816,
+      "event": "International GT Open 2024, Hungaroring, qualifying",
+      "driver": "Eliseo Donno",
+      "source": "https://www.racingsportscars.com/results/qualifying/Hungaroring-2024-06-23-38329.html"
+    },
+    "interlagos": {
+      "time_s": 94.413,
+      "event": "FIA WEC 2024, 6 Hours of Sao Paulo, LMGT3 qualifying",
+      "driver": "Sarah Bovy",
+      "source": "https://www.motorsportweek.com/2024/07/13/bovy-claims-wec-lmgt3-pole-position-for-iron-dames-in-interlagos"
+    }
+  }
+}
