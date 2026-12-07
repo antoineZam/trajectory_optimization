@@ -209,29 +209,36 @@ d'adhérence latérale à 90 km/h.
 La ligne de référence est la **ligne à courbure minimale** : chaque point de
 la ligne médiane se déplace le long de sa normale, à une demi-voie plus 0,5 m
 des bords, de façon à minimiser la somme des carrés des courbures (programme
-quadratique sous contraintes de boîte, résolu par Newton projeté). Le temps
+quadratique sous contraintes de boîte, résolu par Newton projeté). Ce
+programme ne mesure la courbure que sur des points également espacés ; dans un
+virage serré, ils s'écartent à l'extérieur et se resserrent à l'intérieur, ce
+qui tire la ligne vers la corde. Il est donc résolu trois fois, chaque passe
+autour de la ligne précédente rééchantillonnée (Heilmeier et al., 2019) : sur
+une épingle de 10 m de rayon et 12 m de large, une seule passe tournait à
+5,6 m, plus serré que la voiture ne braque. Le temps
 quasi statique est optimiste pour sa ligne (pilote parfait, aucun transitoire)
 et la ligne à courbure minimale n'est pas tout à fait la plus rapide : c'est un
 ordre de grandeur fiable de ce que le simulateur permet, pas un record. Le
 compromis classique avec la ligne la plus courte (Braghin et al., 2008) ne
-l'améliore pas pour cette voiture : à tous les poids essayés, il est plus lent
-sur l'ovale, Brands Hatch, le Red Bull Ring, Monza et Monaco.
+l'améliorait pas pour cette voiture : à tous les poids essayés, il était plus
+lent sur l'ovale, Brands Hatch, le Red Bull Ring, Monza et Monaco (mesuré avec
+une seule passe).
 
 | Circuit | Longueur | Ligne médiane | Ligne à courbure min. | Gain |
 |---|---|---|---|---|
-| `oval` | 607 m | 16,22 s | 15,82 s | 2,5 % |
+| `oval` | 607 m | 16,22 s | 15,71 s | 3,2 % |
 | `indianapolis_oval` | 4022 m | 55,85 s | 54,22 s | 3,0 % |
-| `brands_hatch_indy` | 1929 m | 45,79 s | 39,52 s | 15,9 % |
-| `red_bull_ring` | 4318 m | 91,30 s | 81,23 s | 12,4 % |
-| `monza` | 5794 m | 110,20 s | 99,99 s | 10,2 % |
-| `spa_francorchamps` | 7004 m | 141,97 s | 128,49 s | 10,5 % |
-| `silverstone` | 5891 m | 123,85 s | 111,86 s | 10,7 % |
-| `catalunya` | 4675 m | 102,79 s | 89,78 s | 14,5 % |
-| `hockenheim` | 4573 m | 99,12 s | 86,75 s | 14,3 % |
-| `zandvoort` | 4258 m | 99,37 s | 87,53 s | 13,5 % |
-| `hungaroring` | 4381 m | 104,93 s | 93,42 s | 12,3 % |
-| `interlagos` | 4309 m | 95,05 s | 84,11 s | 13,0 % |
-| `monaco_street` | 3255 m | 98,58 s | 85,99 s | 14,6 % |
+| `brands_hatch_indy` | 1929 m | 45,79 s | 38,45 s | 19,1 % |
+| `red_bull_ring` | 4318 m | 91,30 s | 80,39 s | 13,6 % |
+| `monza` | 5794 m | 110,20 s | 98,58 s | 11,8 % |
+| `spa_francorchamps` | 7004 m | 141,97 s | 127,47 s | 11,4 % |
+| `silverstone` | 5891 m | 123,85 s | 111,57 s | 11,0 % |
+| `catalunya` | 4675 m | 102,79 s | 88,77 s | 15,8 % |
+| `hockenheim` | 4573 m | 99,12 s | 85,29 s | 16,2 % |
+| `zandvoort` | 4258 m | 99,37 s | 86,23 s | 15,2 % |
+| `hungaroring` | 4381 m | 104,93 s | 92,63 s | 13,3 % |
+| `interlagos` | 4309 m | 95,05 s | 82,91 s | 14,6 % |
+| `monaco_street` | 3255 m | 98,58 s | 83,31 s | 18,3 % |
 
 Ces temps sont versionnés dans `data/reference_laps.json` et recalculés par
 `tests/test_reference_laps.py` : un changement de physique ou de voiture fait
@@ -245,7 +252,7 @@ Le tableau donne des tours lancés. Un tour de l'environnement, lui, part de
 la ligne à `min_speed` (5 m/s) : l'évaluation et l'export le mesurent contre
 la référence **partie de la même vitesse** (`reference_lap(...,
 start_speed=...)`), qui ne s'arrête pas avant la ligne d'arrivée. Ce départ
-coûte de 1,9 s (Spa, 1,5 %) à 5,9 s (Indianapolis, 10,8 %) ; mesuré contre un
+coûte de 2,1 s (Spa, 1,6 %) à 5,9 s (Indianapolis, 10,8 %) ; mesuré contre un
 tour lancé, il passait pour du pilotage, et l'objectif de 5 % sur l'ovale
 était hors d'atteinte.
 
@@ -260,18 +267,18 @@ a couru, son meilleur tour de qualification de 2024, avec sa source
 
 | Circuit | Tour réel | Séance | Optimum du modèle | Écart |
 |---|---|---|---|---|
-| `red_bull_ring` | 87,92 s | DTM, qualification de la course 2 | 81,23 s | −7,6 % |
-| `monza` | 104,77 s | GTWC Endurance, Q3 | 99,99 s | −4,6 % |
-| `spa_francorchamps` | 133,72 s | 24 Heures de Spa, Superpole | 128,49 s | −3,9 % |
-| `silverstone` | 116,57 s | British GT, qualification | 111,86 s | −4,0 % |
-| `catalunya` | 99,09 s | GTWC Sprint, Q1 | 89,78 s | −9,4 % |
-| `hockenheim` | 97,35 s | GTWC Sprint, Q1 | 86,75 s | −10,9 % |
-| `zandvoort` | 92,78 s | DTM, qualification | 87,53 s | −5,7 % |
-| `hungaroring` | 102,82 s | GT Open, qualification | 93,42 s | −9,1 % |
-| `interlagos` | 94,41 s | WEC LMGT3, qualification | 84,11 s | −10,9 % |
+| `red_bull_ring` | 87,92 s | DTM, qualification de la course 2 | 80,39 s | −8,6 % |
+| `monza` | 104,77 s | GTWC Endurance, Q3 | 98,58 s | −5,9 % |
+| `spa_francorchamps` | 133,72 s | 24 Heures de Spa, Superpole | 127,47 s | −4,7 % |
+| `silverstone` | 116,57 s | British GT, qualification | 111,57 s | −4,3 % |
+| `catalunya` | 99,09 s | GTWC Sprint, Q1 | 88,77 s | −10,4 % |
+| `hockenheim` | 97,35 s | GTWC Sprint, Q1 | 85,29 s | −12,4 % |
+| `zandvoort` | 92,78 s | DTM, qualification | 86,23 s | −7,1 % |
+| `hungaroring` | 102,82 s | GT Open, qualification | 92,63 s | −9,9 % |
+| `interlagos` | 94,41 s | WEC LMGT3, qualification | 82,91 s | −12,2 % |
 
 Un tour quasi statique (pilote parfait, aucun transitoire) devrait être 1 à 3 %
-plus rapide que le réel ; l'optimum l'est de 4 à 11 %. Rejouée sur des tracés
+plus rapide que le réel ; l'optimum l'est de 4 à 12 %. Rejouée sur des tracés
 relevés (OpenStreetMap, largeurs satellite), la même voiture tourne 1 à 5 %
 plus lentement que ces tours. L'écart vient de la **forme schématique** des
 circuits, aux virages trop larges et parfois manquants, pas de la voiture.
