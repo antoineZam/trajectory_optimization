@@ -22,11 +22,41 @@ from utils.lap_sim import (
     minimum_curvature_line,
     reference_lap,
     resample_closed,
+    smooth_closed,
     speed_profile,
 )
-from utils.track import Track
+from utils.track import Track, resolution_for_arc_step
 
 GRAVITY = 9.81
+
+
+def _hairpin_stadium(radius: float = 10.0, straight: float = 150.0, width: float = 12.0) -> Track:
+    """Two straights joined by two hairpins: the corner the line had most trouble with."""
+    half_turn = np.linspace(-np.pi / 2, np.pi / 2, round(np.pi * radius), endpoint=False)
+    run = np.arange(0.0, straight, 1.0)
+    centerline = np.vstack([
+        np.column_stack([run, np.full_like(run, -radius)]),
+        np.column_stack([straight + radius * np.cos(half_turn), radius * np.sin(half_turn)]),
+        np.column_stack([straight - run, np.full_like(run, radius)]),
+        np.column_stack([-radius * np.cos(half_turn), -radius * np.sin(half_turn)]),
+    ])
+    return Track(name="hairpin_stadium", centerline=centerline, width=width,
+                 interpolation_resolution=resolution_for_arc_step(centerline, 1.0))
+
+
+def _bending(points: np.ndarray) -> float:
+    """Summed squared curvature of a closed line, sampled evenly every 5 m."""
+    resampled = resample_closed(points, 5.0)
+    step = float(np.mean(np.linalg.norm(np.diff(resampled, axis=0), axis=1)))
+    return float(np.sum(closed_curvature(resampled, step) ** 2) * step)
+
+
+def _tightest_radius(points: np.ndarray) -> float:
+    """Smallest radius along a line, on the spline the reference lap drives it on."""
+    smooth = Track(name="line", centerline=points, width=1.0,
+                   interpolation_resolution=len(resample_closed(points, 1.0)))
+    samples = resample_closed(smooth.interpolated_centerline, 1.0)
+    return float(1.0 / np.max(np.abs(smooth_closed(closed_curvature(samples, 1.0), 5))))
 
 
 def _lateral_limit(spec: VehicleSpec, speed: float) -> float:
@@ -163,12 +193,29 @@ def test_the_racing_line_stays_on_track_and_bends_less(vehicle_spec: VehicleSpec
     distances = np.min(np.linalg.norm(line[:, None, :] - centerline[None, :, :], axis=2), axis=1)
     assert distances.max() <= track.width / 2.0 - margin + 0.05
 
-    def bending(points: np.ndarray) -> float:
-        resampled = resample_closed(points, 5.0)
-        step = float(np.mean(np.linalg.norm(np.diff(resampled, axis=0), axis=1)))
-        return float(np.sum(closed_curvature(resampled, step) ** 2) * step)
+    assert _bending(line) < 0.95 * _bending(centerline)
 
-    assert bending(line) < 0.95 * bending(centerline)
+
+def test_further_passes_take_a_tight_hairpin_wide(vehicle_spec: VehicleSpec):
+    """One pass hugs the inside of a hairpin, tighter than the car can turn.
+
+    Its objective is the curvature only on evenly spaced samples, and round a
+    tight corner the samples spread on the outside and bunch up on the inside.
+    Solving again about the line before, resampled evenly, undoes the bias.
+    """
+    stadium = _hairpin_stadium()
+    margin = vehicle_spec.track_width / 2.0 + 0.5
+    one_pass = minimum_curvature_line(stadium, margin=margin, passes=1)
+    line = minimum_curvature_line(stadium, margin=margin)
+
+    assert _tightest_radius(one_pass) < vehicle_spec.min_turn_radius
+    assert _bending(line) < 0.6 * _bending(one_pass)
+    assert _tightest_radius(line) > vehicle_spec.min_turn_radius
+    reference_lap(vehicle_spec, stadium)  # one pass raised: tighter than the car can turn
+
+    centerline = stadium.interpolated_centerline
+    distances = np.min(np.linalg.norm(line[:, None, :] - centerline[None, :, :], axis=2), axis=1)
+    assert distances.max() <= stadium.width / 2.0 - margin + 0.05, "the passes left the track"
 
 
 def test_the_racing_line_is_the_faster_lap(vehicle_spec: VehicleSpec, track: Track):

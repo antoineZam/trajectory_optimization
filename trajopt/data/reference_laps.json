@@ -5,7 +5,7 @@
     "oval": {
       "length_m": 607.3,
       "centerline_s": 16.22,
-      "racing_line_s": 15.82
+      "racing_line_s": 15.71
     },
     "indianapolis_oval": {
       "length_m": 4022.5,
@@ -15,57 +15,57 @@
     "brands_hatch_indy": {
       "length_m": 1929.2,
       "centerline_s": 45.79,
-      "racing_line_s": 39.52
+      "racing_line_s": 38.45
     },
     "red_bull_ring": {
       "length_m": 4317.8,
       "centerline_s": 91.3,
-      "racing_line_s": 81.23
+      "racing_line_s": 80.39
     },
     "monza": {
       "length_m": 5793.7,
       "centerline_s": 110.2,
-      "racing_line_s": 99.99
+      "racing_line_s": 98.58
     },
     "spa_francorchamps": {
       "length_m": 7003.8,
       "centerline_s": 141.97,
-      "racing_line_s": 128.49
+      "racing_line_s": 127.47
     },
     "silverstone": {
       "length_m": 5891.0,
       "centerline_s": 123.85,
-      "racing_line_s": 111.86
+      "racing_line_s": 111.57
     },
     "catalunya": {
       "length_m": 4674.7,
       "centerline_s": 102.79,
-      "racing_line_s": 89.78
+      "racing_line_s": 88.77
     },
     "hockenheim": {
       "length_m": 4573.2,
       "centerline_s": 99.12,
-      "racing_line_s": 86.75
+      "racing_line_s": 85.29
     },
     "zandvoort": {
       "length_m": 4258.5,
       "centerline_s": 99.37,
-      "racing_line_s": 87.53
+      "racing_line_s": 86.23
     },
     "hungaroring": {
       "length_m": 4380.6,
       "centerline_s": 104.93,
-      "racing_line_s": 93.42
+      "racing_line_s": 92.63
     },
     "interlagos": {
       "length_m": 4308.9,
       "centerline_s": 95.05,
-      "racing_line_s": 84.11
+      "racing_line_s": 82.91
     },
     "monaco_street": {
       "length_m": 3254.9,
       "centerline_s": 98.58,
-      "racing_line_s": 85.99
+      "racing_line_s": 83.31
     }
   }
 }

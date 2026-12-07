@@ -361,36 +361,60 @@ def _bounded_quadratic_minimum(
     return x
 
 
-def minimum_curvature_line(track: Track, margin: float, step: float = 5.0) -> np.ndarray:
-    """The line within the track that bends least.
+# Passes of the minimum-curvature programme. Its objective, the summed squared
+# second differences of samples moved along the reference's normals, is the
+# summed squared curvature only while the samples stay evenly spaced. In a
+# tight corner they spread apart on the outside and bunch up on the inside,
+# which pulls the line inwards: on a 12 m wide hairpin of 10 m radius, one
+# pass turned at 5.6 m, tighter than the car can, and no reference lap could
+# be drawn. Each further pass solves about the previous line, resampled evenly
+# (Heilmeier et al., 2019); past three, the library's lap times move by under
+# 0.2 %.
+LINE_PASSES = 3
 
-    Each sample of the centerline may move along its normal by up to half the
-    width less `margin`; the offsets minimise the summed squared second
-    differences of the line, which on evenly spaced samples is its summed
-    squared curvature. That is the minimum-curvature problem of the racing-line
-    literature, a box-constrained quadratic programme.
+
+def _normals(points: np.ndarray) -> np.ndarray:
+    """Unit normals of a closed line, to the left of its direction, by periodic differences."""
+    tangents = np.roll(points, -1, axis=0) - np.roll(points, 1, axis=0)
+    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
+    normals: np.ndarray = np.column_stack([-tangents[:, 1], tangents[:, 0]])
+    return normals
+
+
+def _lateral_offsets(
+    track: Track, centerline_normals: np.ndarray, points: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each point's signed distance from the centerline, left positive.
 
     Args:
         track: The circuit.
-        margin: Distance kept from each edge (m), at least the car's half width.
-        step: Spacing of the optimised samples (m).
+        centerline_normals: `_normals` of its interpolated centerline.
+        points: The points, shape (N, 2).
 
     Returns:
-        The line's vertices, shape (M, 2).
-
-    Raises:
-        ValueError: If the margin leaves no room on the track.
+        The offsets (m), and the centerline normal each is measured along.
     """
-    reach = track.width / 2.0 - margin
-    if reach <= 0.0:
-        raise ValueError(f"a {margin} m margin leaves no room on a {track.width} m track")
+    nearest = np.array([track.closest_index(point) for point in points])
+    normals = centerline_normals[nearest]
+    offsets = np.einsum("ij,ij->i", points - track.interpolated_centerline[nearest], normals)
+    return offsets, normals
 
-    reference = resample_closed(track.interpolated_centerline, step)
+
+def _least_bending_offsets(
+    reference: np.ndarray, normals: np.ndarray, lower: np.ndarray, upper: np.ndarray
+) -> np.ndarray:
+    """Offsets along `normals`, within their bounds, that bend the line least.
+
+    Args:
+        reference: Evenly spaced samples of a closed line, shape (N, 2).
+        normals: Their unit normals, shape (N, 2).
+        lower: Lowest offset of each sample (m), shape (N,).
+        upper: Highest offset of each sample (m), above `lower`.
+
+    Returns:
+        The offsets (m), shape (N,).
+    """
     count = len(reference)
-    tangents = np.roll(reference, -1, axis=0) - np.roll(reference, 1, axis=0)
-    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
-    normals = np.column_stack([-tangents[:, 1], tangents[:, 0]])
-
     second_difference = sparse.diags(
         [np.ones(count - 1), -2.0 * np.ones(count), np.ones(count - 1)], [-1, 0, 1], format="lil"
     )
@@ -405,12 +429,61 @@ def minimum_curvature_line(track: Track, margin: float, step: float = 5.0) -> np
     target = -np.concatenate(
         [second_difference @ reference[:, 0], second_difference @ reference[:, 1]]
     )
-    offsets = _bounded_quadratic_minimum(
-        (design.T @ design).tocsr(), design.T @ target, reach
+    hessian = (design.T @ design).tocsr()
+    # With x = middle + half * u, each sample's own bounds become |u| <= 1.
+    middle, half = 0.5 * (lower + upper), 0.5 * (upper - lower)
+    scale = sparse.diags(half)
+    unit = _bounded_quadratic_minimum(
+        (scale @ hessian @ scale).tocsr(), half * (design.T @ target - hessian @ middle), 1.0
     )
+    offsets: np.ndarray = middle + half * unit
+    return offsets
 
-    line: np.ndarray = reference + offsets[:, None] * normals
-    return line
+
+def minimum_curvature_line(
+    track: Track, margin: float, step: float = 5.0, passes: int = LINE_PASSES
+) -> np.ndarray:
+    """The line within the track that bends least.
+
+    Each sample of a reference line may move along its normal, as long as it
+    stays within half the width less `margin` of the centerline; the offsets
+    minimise the summed squared second differences of the line, which on
+    evenly spaced samples is its summed squared curvature. That is the
+    minimum-curvature problem of the racing-line literature, a box-constrained
+    quadratic programme. The first pass starts from the centerline, each next
+    one from the line before (see LINE_PASSES).
+
+    Args:
+        track: The circuit.
+        margin: Distance kept from each edge (m), at least the car's half width.
+        step: Spacing of the optimised samples (m).
+        passes: How many times the programme is solved.
+
+    Returns:
+        The line's vertices, shape (M, 2).
+
+    Raises:
+        ValueError: If the margin leaves no room on the track.
+    """
+    reach = track.width / 2.0 - margin
+    if reach <= 0.0:
+        raise ValueError(f"a {margin} m margin leaves no room on a {track.width} m track")
+
+    centerline_normals = _normals(track.interpolated_centerline)
+    line = track.interpolated_centerline
+    for _ in range(passes):
+        reference = resample_closed(line, step)
+        offsets, _ = _lateral_offsets(track, centerline_normals, reference)
+        normals = _normals(reference)
+        line = reference + _least_bending_offsets(
+            reference, normals, -reach - offsets, reach - offsets
+        )[:, None] * normals
+
+    # The bounds hold along the centerline's normals, but a later pass moves
+    # the samples along its own: put back whatever slipped past them.
+    offsets, along = _lateral_offsets(track, centerline_normals, line)
+    placed: np.ndarray = line + (np.clip(offsets, -reach, reach) - offsets)[:, None] * along
+    return placed
 
 
 def reference_lap(
