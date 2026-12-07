@@ -19,7 +19,6 @@ Action Space (2D):
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from typing import Any
@@ -1243,7 +1242,7 @@ class RacingEnv(gym.Env):
         max_steer_allowed = get_max_steering_angle(self.vehicle_spec, speed)
 
         frame = TelemetryFrame(
-            timestamp=time.time(),
+            sim_time=self.step_count * self.cfg.dt,
             step=self.step_count,
             x=self.state.x,
             y=self.state.y,

@@ -14,7 +14,9 @@ import numpy as np
 @dataclass
 class TelemetryFrame:
     """Single frame of telemetry data."""
-    timestamp: float
+    # Simulated time since the episode began (s). It was the wall clock, so the
+    # summary's lap time measured the computer: 17.3 s for a 143.6 s lap.
+    sim_time: float
     step: int
     # Vehicle state
     x: float
@@ -52,7 +54,7 @@ class EpisodeSummary:
     episode: int
     # Completion metrics
     lap_completed: bool
-    lap_time: float  # seconds
+    lap_time: float  # simulated seconds the episode lasted, as info["lap_time"]
     checkpoints_hit: int
     max_checkpoints: int
     # Performance metrics
@@ -85,7 +87,6 @@ class RacingTelemetry:
 
         # Current episode data
         self.current_episode_frames: list[TelemetryFrame] = []
-        self.episode_start_time: float = 0.0
         self.episode_summaries: list[EpisodeSummary] = []
 
         # Real-time monitoring
@@ -108,8 +109,6 @@ class RacingTelemetry:
         """Start a new episode."""
         self.current_episode = episode_num
         self.current_episode_frames = []
-        self.episode_start_time = time.time()
-        self.last_checkpoint_time = self.episode_start_time
 
     def log_frame(self, frame: TelemetryFrame):
         """Log a single telemetry frame."""
@@ -132,7 +131,9 @@ class RacingTelemetry:
             return None
 
         frames = self.current_episode_frames
-        lap_time = time.time() - self.episode_start_time
+        # The last frame is logged after the final step, so this is the
+        # episode's full simulated length.
+        lap_time = frames[-1].sim_time
 
         # Calculate summary statistics
         speeds = [f.speed for f in frames]
@@ -237,7 +238,7 @@ class RacingTelemetry:
         else:
             status = f"{self.RED}[FAILED] {summary.termination_reason.upper()}{self.RESET}"
         print(f"Status: {status}")
-        print(f"Duration: {summary.lap_time:.1f}s")
+        print(f"Duration: {summary.lap_time:.1f}s simulated")
         print(f"Progress: {summary.checkpoints_hit}/{summary.max_checkpoints} checkpoints")
 
         # Performance metrics

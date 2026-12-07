@@ -541,6 +541,28 @@ def test_telemetry_reports_the_real_checkpoint_count(
     assert summary.max_checkpoints == 7
 
 
+def test_telemetry_times_the_lap_in_simulated_seconds(
+    track, vehicle_spec, monkeypatch, tmp_path
+):
+    """The printed lap time is the one the training logs, not the wall clock.
+
+    It was time.time() between reset and the last step: a 143.6 s lap on the
+    Red Bull Ring printed as a 17.3 s best lap, the time the worker took.
+    """
+    monkeypatch.chdir(tmp_path)  # RacingTelemetry creates ./telemetry
+    env = RacingEnv(track=track, veh_spec=vehicle_spec, enable_telemetry=True)
+    controller = PurePursuitController(env.track, env.vehicle_spec)
+    env.reset(seed=0)
+    for _ in range(env.max_steps):
+        _, _, terminated, truncated, info = env.step(controller.act(env.state))
+        if terminated or truncated:
+            break
+
+    summary = env.telemetry.episode_summaries[-1]
+    assert summary.lap_completed
+    assert summary.lap_time == info["lap_time"] == env.step_count * env.cfg.dt
+
+
 def test_physics_clamps_are_reported_with_the_episode(track, vehicle_spec, monkeypatch):
     """Every safety-clamp trip of an episode shows up in its final info.
 
