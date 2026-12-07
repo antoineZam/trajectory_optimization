@@ -529,14 +529,22 @@ def gap_to_reference(lap_time: float, reference_time: float) -> float:
     return 100.0 * (lap_time - reference_time) / reference_time
 
 
-def reference_circuits() -> dict[str, Track]:
-    """The circuits whose reference laps are versioned: the sample oval and the library.
+def reference_circuits(geometry: str = "schematic") -> dict[str, Track]:
+    """The circuits whose reference laps are versioned.
+
+    Args:
+        geometry: "schematic" for the sample oval and the library's layouts,
+            "surveyed" for the library circuits that have a survey; the others
+            are the same in both geometries.
 
     Returns:
         Each circuit by name, sampled every metre as training samples it.
     """
+    from utils.surveyed_tracks import SURVEYS
     from utils.track_library import LAYOUTS, build_track
 
+    if geometry == "surveyed":
+        return {name: build_track(name, geometry=geometry) for name in SURVEYS}
     oval = load_track_json(str(SAMPLE_TRACK_PATH), interpolation_resolution=None)
     return {oval.name: oval, **{name: build_track(name) for name in LAYOUTS}}
 
@@ -551,10 +559,16 @@ def reference_lap_record(spec: VehicleSpec, track: Track) -> dict[str, float]:
     }
 
 
-def load_reference_laps(path: Path = REFERENCE_LAPS_PATH) -> dict[str, dict[str, float]]:
-    """The versioned reference laps, by circuit name."""
+# Where each geometry's laps are kept in the reference file.
+REFERENCE_KEYS = {"schematic": "laps", "surveyed": "surveyed_laps"}
+
+
+def load_reference_laps(
+    path: Path = REFERENCE_LAPS_PATH, geometry: str = "schematic"
+) -> dict[str, dict[str, float]]:
+    """The versioned reference laps of a geometry's circuits, by circuit name."""
     with open(path, encoding="utf-8") as handle:
-        laps: dict[str, dict[str, float]] = json.load(handle)["laps"]
+        laps: dict[str, dict[str, float]] = json.load(handle)[REFERENCE_KEYS[geometry]]
     return laps
 
 
@@ -567,24 +581,27 @@ def main() -> None:
     with open(REFERENCE_VEHICLE_PATH, encoding="utf-8") as handle:
         spec = VehicleSpec.from_config(yaml.safe_load(handle))
 
-    laps = {}
-    for name, track in reference_circuits().items():
-        laps[name] = reference_lap_record(spec, track)
-        print(
-            f"{name:20s} {laps[name]['length_m']:7.0f} m  "
-            f"centerline {laps[name]['centerline_s']:7.2f} s  "
-            f"racing line {laps[name]['racing_line_s']:7.2f} s"
-        )
+    laps: dict[str, dict[str, dict[str, float]]] = {}
+    for geometry, key in REFERENCE_KEYS.items():
+        laps[key] = {}
+        for name, track in reference_circuits(geometry).items():
+            record = laps[key][name] = reference_lap_record(spec, track)
+            print(
+                f"{name:20s} {geometry:9s} {record['length_m']:7.0f} m  "
+                f"centerline {record['centerline_s']:7.2f} s  "
+                f"racing line {record['racing_line_s']:7.2f} s"
+            )
 
     document = {
         "vehicle": REFERENCE_VEHICLE_PATH.relative_to(PROJECT_ROOT).as_posix(),
         "about": (
             "Quasi-static lap times of utils/lap_sim.py, on the centerline and on the "
-            "minimum-curvature line. Regenerate with `python -m utils.lap_sim` after a "
-            "deliberate physics or vehicle change; tests/test_reference_laps.py fails "
-            "until then."
+            "minimum-curvature line: `laps` for the schematic circuits, `surveyed_laps` "
+            "for the surveyed ones. Regenerate with `python -m utils.lap_sim` after a "
+            "deliberate physics, vehicle or survey change; tests/test_reference_laps.py "
+            "fails until then."
         ),
-        "laps": laps,
+        **laps,
     }
     args.out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     print(f"-> {args.out}")

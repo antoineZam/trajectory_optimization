@@ -1,6 +1,6 @@
 {
   "vehicle": "conf/vehicle/default.yaml",
-  "about": "Quasi-static lap times of utils/lap_sim.py, on the centerline and on the minimum-curvature line. Regenerate with `python -m utils.lap_sim` after a deliberate physics or vehicle change; tests/test_reference_laps.py fails until then.",
+  "about": "Quasi-static lap times of utils/lap_sim.py, on the centerline and on the minimum-curvature line: `laps` for the schematic circuits, `surveyed_laps` for the surveyed ones. Regenerate with `python -m utils.lap_sim` after a deliberate physics, vehicle or survey change; tests/test_reference_laps.py fails until then.",
   "laps": {
     "oval": {
       "length_m": 607.3,
@@ -66,6 +66,48 @@
       "length_m": 3254.9,
       "centerline_s": 98.58,
       "racing_line_s": 83.31
+    }
+  },
+  "surveyed_laps": {
+    "indianapolis_oval": {
+      "length_m": 4022.3,
+      "centerline_s": 59.22,
+      "racing_line_s": 54.29
+    },
+    "red_bull_ring": {
+      "length_m": 4315.9,
+      "centerline_s": 96.9,
+      "racing_line_s": 88.41
+    },
+    "monza": {
+      "length_m": 5790.7,
+      "centerline_s": 117.12,
+      "racing_line_s": 108.35
+    },
+    "spa_francorchamps": {
+      "length_m": 7000.7,
+      "centerline_s": 156.65,
+      "racing_line_s": 141.11
+    },
+    "silverstone": {
+      "length_m": 5887.3,
+      "centerline_s": 141.69,
+      "racing_line_s": 119.34
+    },
+    "hockenheim": {
+      "length_m": 4569.8,
+      "centerline_s": 114.07,
+      "racing_line_s": 97.37
+    },
+    "hungaroring": {
+      "length_m": 4377.5,
+      "centerline_s": 114.69,
+      "racing_line_s": 103.5
+    },
+    "interlagos": {
+      "length_m": 4305.1,
+      "centerline_s": 107.24,
+      "racing_line_s": 91.12
     }
   }
 }

@@ -10,7 +10,14 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 
-from utils.lap_sim import closed_curvature, resample_closed, smooth_closed
+from utils.lap_sim import (
+    closed_curvature,
+    gap_to_reference,
+    load_reference_laps,
+    resample_closed,
+    smooth_closed,
+)
+from utils.real_laps import load_real_laps
 from utils.surveyed_tracks import SURVEY_DIR, SURVEYS, build_surveyed_track, load_survey
 from utils.track import Track
 from utils.track_builder import build_centerline
@@ -97,3 +104,22 @@ def test_the_track_never_runs_into_itself(name: str, surveyed):
     separation = np.minimum(along, track.lap_length - along)
 
     assert not np.any(separation > 4.0 * track.width)
+
+
+REAL = load_real_laps()
+
+
+@pytest.mark.parametrize("name", sorted(set(SURVEYS) & set(REAL)))
+def test_the_optimum_on_a_surveyed_circuit_is_a_real_gt3s(name: str):
+    """The simulator's optimum must be within reach of the real GT3 lap, not past it.
+
+    On the schematic layouts it was 4 to 12 % faster than a real GT3. A
+    quasi-static lap -- a perfect driver, no transient -- may beat a real one
+    by up to about 3 %, and the real laps come from series with their own
+    balance and tyres, hence the 4 % floor. The ceiling leaves room for what
+    the car does not model yet: elevation, banking, downforce that counts.
+    """
+    optimum = load_reference_laps(geometry="surveyed")[name]["racing_line_s"]
+    gap = gap_to_reference(optimum, REAL[name].time_s)
+
+    assert -4.0 <= gap <= 8.0, f"{name}: optimum {optimum:.2f} s, {gap:+.1f} % on the real lap"
