@@ -5,7 +5,10 @@ is what it does on each circuit from the start line, deterministically, as the
 export drives it -- the number the project is after. It is written next to
 the run's Hydra config, as JSON for scripts and Markdown for people, with one
 speed-profile figure per circuit: the lap against the quasi-static reference,
-both along the centerline, which shows where the time goes.
+both along the centerline, which shows where the time goes. Where a GT3 has
+raced the real circuit, its fastest qualifying lap (`utils.real_laps`) is set
+beside the simulator's own optimum: how far the simulator is from reality,
+apart from how far the policy is from the simulator.
 
 One run is one seed, and two seeds of the same configuration can end a
 training lapping every circuit or none: `python -m utils.report <directory>`
@@ -24,7 +27,8 @@ import yaml
 from matplotlib.figure import Figure
 
 from physics.physics_engine import VehicleSpec
-from utils.lap_sim import ReferenceLap, gap_to_reference, reference_lap
+from utils.lap_sim import ReferenceLap, gap_to_reference, reference_lap, speed_profile
+from utils.real_laps import load_real_laps
 from utils.track import Track
 
 
@@ -44,6 +48,10 @@ class LapReport:
     top_speed_mps: float
     mean_speed_mps: float
     held_out: bool = False
+    # The real circuit's fastest GT3 qualifying lap, and the simulator's
+    # flying optimum against it: negative when the simulator is faster.
+    real_lap_s: float | None = None
+    optimum_vs_real_pct: float | None = None
 
     def status(self) -> str:
         """The run in one line."""
@@ -76,6 +84,26 @@ def centerline_distance(track: Track, points: np.ndarray) -> np.ndarray:
     steps[steps > samples / 2] -= samples
     unwrapped: np.ndarray = indices[0] + np.concatenate([[0.0], np.cumsum(steps)])
     return unwrapped * track.arc_step
+
+
+def flying_time(spec: VehicleSpec, reference: ReferenceLap) -> float:
+    """The reference's racing line driven as a flying lap (s).
+
+    A real lap is a flying one, so this is what it compares with, not the
+    standing start an exported lap is measured against.
+
+    Args:
+        spec: Vehicle specification.
+        reference: A circuit's reference lap, flying or from a standing start.
+
+    Returns:
+        The flying lap time.
+    """
+    if reference.profile.flying:
+        return reference.time
+    # A standing lap repeats its start as its finish; without it, the samples
+    # are the flying lap's own.
+    return speed_profile(spec, reference.profile.points[:-1], reference.profile.step).lap_time
 
 
 def lap_report(
@@ -113,6 +141,7 @@ def lap_report(
     reference = reference or reference_lap(spec, track, start_speed=float(trajectory[0, 2]))
     lap_time = len(trajectory) * dt if lap_completed else None
     distance = centerline_distance(track, trajectory[:, :2])
+    real_lap = load_real_laps().get(track.name)
     return LapReport(
         track=track.name,
         length_m=round(track.lap_length, 1),
@@ -126,6 +155,11 @@ def lap_report(
         top_speed_mps=float(np.max(trajectory[:, 2])),
         mean_speed_mps=float(np.mean(trajectory[:, 2])),
         held_out=held_out,
+        real_lap_s=None if real_lap is None else real_lap.time_s,
+        optimum_vs_real_pct=(
+            None if real_lap is None
+            else gap_to_reference(flying_time(spec, reference), real_lap.time_s)
+        ),
     )
 
 
@@ -195,19 +229,24 @@ def write_report(reports: list[LapReport], directory: Path) -> tuple[Path, Path]
         "# Exported laps",
         "",
         f"{summary}. Gaps are to the quasi-static lap on the minimum-curvature line, "
-        "from the same standing start.",
+        "from the same standing start. The real lap is the fastest GT3 qualifying lap "
+        "on the real circuit, and the simulator's flying optimum is set against it: "
+        "negative, the simulator is faster than reality.",
         "",
-        "| Circuit | Length | Lap | Checkpoints | Lap time | Reference | Gap | Top speed |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Circuit | Length | Lap | Checkpoints | Lap time | Reference | Gap | Top speed "
+        "| Real GT3 lap | Optimum vs real |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in reports:
         lap_time = f"{r.lap_time_s:.2f} s" if r.lap_time_s is not None else "-"
         gap = f"{r.gap_pct:+.1f} %" if r.gap_pct is not None else "-"
         name = f"{r.track} (held out)" if r.held_out else r.track
+        real = f"{r.real_lap_s:.2f} s" if r.real_lap_s is not None else "-"
+        realism = f"{r.optimum_vs_real_pct:+.1f} %" if r.optimum_vs_real_pct is not None else "-"
         lines.append(
             f"| {name} | {r.length_m:.0f} m | {'yes' if r.lap_completed else 'no'} | "
             f"{r.checkpoints}/{r.num_checkpoints} | {lap_time} | {r.reference_s:.2f} s | "
-            f"{gap} | {r.top_speed_mps * 3.6:.0f} km/h |"
+            f"{gap} | {r.top_speed_mps * 3.6:.0f} km/h | {real} | {realism} |"
         )
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return json_path, markdown_path

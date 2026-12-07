@@ -9,10 +9,12 @@ import pytest
 from controllers.pure_pursuit import PurePursuitController
 from envs.rl_environment import RacingEnv
 from physics.physics_engine import VehicleSpec
-from utils.lap_sim import reference_lap
+from utils.lap_sim import gap_to_reference, load_reference_laps, reference_lap
+from utils.real_laps import load_real_laps
 from utils.report import (
     LapReport,
     centerline_distance,
+    flying_time,
     lap_report,
     load_runs,
     plot_speed_profile,
@@ -21,6 +23,7 @@ from utils.report import (
     write_report,
 )
 from utils.track import Track
+from utils.track_library import build_track
 
 
 def _reference_run(env: RacingEnv) -> tuple[np.ndarray, int]:
@@ -92,6 +95,37 @@ def test_the_report_is_written_for_scripts_and_people(vehicle_spec: VehicleSpec,
     assert "0/1 circuits lapped" in markdown
     assert "| oval |" in markdown
     assert report.status() == f"1/4 checkpoints, {report.distance_m:.0f} m"
+    # No GT3 has raced the sample oval: nothing to hold the simulator against.
+    assert report.real_lap_s is None and report.optimum_vs_real_pct is None
+    assert "| Real GT3 lap | Optimum vs real |" in markdown
+    assert markdown.rstrip().endswith("| - | - |")
+
+
+def test_a_standing_reference_gives_its_line_as_a_flying_lap(vehicle_spec: VehicleSpec, track):
+    """A real lap is a flying lap: the standing start must not be held against it."""
+    flying = reference_lap(vehicle_spec, track)
+    standing = reference_lap(vehicle_spec, track, start_speed=5.0)
+
+    assert flying_time(vehicle_spec, flying) == flying.time
+    # Resampling the already even samples moves them by chord round-off only.
+    assert flying_time(vehicle_spec, standing) == pytest.approx(flying.time, abs=1e-5)
+    assert standing.time > flying.time + 1.0
+
+
+def test_a_real_circuit_is_set_against_its_real_gt3_lap(vehicle_spec: VehicleSpec, tmp_path):
+    track = build_track("red_bull_ring")
+    trajectory = np.column_stack([track.interpolated_centerline[:300], np.full(300, 20.0)])
+
+    report = lap_report(vehicle_spec, track, trajectory, False, 1, 29, 0.05)
+
+    real = load_real_laps()["red_bull_ring"].time_s
+    optimum = load_reference_laps()["red_bull_ring"]["racing_line_s"]
+    assert report.real_lap_s == real
+    assert report.optimum_vs_real_pct == pytest.approx(gap_to_reference(optimum, real), abs=0.05)
+    _, markdown_path = write_report([report], tmp_path)
+    assert f"| {real:.2f} s | {report.optimum_vs_real_pct:+.1f} % |" in markdown_path.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_held_out_circuits_are_reported_apart(vehicle_spec: VehicleSpec, track, tmp_path):
@@ -140,6 +174,19 @@ def test_a_multirun_is_summarised_per_circuit_over_its_seeds(tmp_path):
     assert "| ring (held out) | 1/3 |" in markdown
     assert "| 2 | 2 | 0/1 | - |" in markdown, "a run's own line counts its training circuits"
     assert json.loads(json_path.read_text(encoding="utf-8"))["circuits"][0]["laps"] == 2
+
+
+def test_reports_written_before_the_real_laps_still_load(tmp_path):
+    entry = dict(
+        track="oval", length_m=600.0, lap_completed=False, checkpoints=1, num_checkpoints=4,
+        distance_m=100.0, lap_time_s=None, reference_s=17.0, gap_pct=None, top_speed_mps=30.0,
+        mean_speed_mps=25.0, held_out=False,
+    )
+    (tmp_path / "report.json").write_text(json.dumps([entry]), encoding="utf-8")
+
+    (run,) = load_runs(tmp_path)
+
+    assert run.reports[0].real_lap_s is None
 
 
 def test_an_empty_directory_has_nothing_to_summarise(tmp_path):
