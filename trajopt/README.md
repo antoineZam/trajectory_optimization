@@ -249,6 +249,33 @@ coûte de 1,9 s (Spa, 1,5 %) à 5,9 s (Indianapolis, 10,8 %) ; mesuré contre un
 tour lancé, il passait pour du pilotage, et l'objectif de 5 % sur l'ovale
 était hors d'atteinte.
 
+### Face aux temps réels
+
+La référence dit jusqu'où le simulateur laisse aller la voiture, pas si une
+GT3 va aussi vite. `data/real_laps.json` donne, pour chaque circuit qu'une GT3
+a couru, son meilleur tour de qualification de 2024, avec sa source
+(`utils/real_laps.py`). Le rapport de chaque run les place à côté des circuits
+(`real_lap_s`), avec l'écart de l'optimum lancé du simulateur
+(`optimum_vs_real_pct`, négatif quand le simulateur est plus rapide).
+
+| Circuit | Tour réel | Séance | Optimum du modèle | Écart |
+|---|---|---|---|---|
+| `red_bull_ring` | 87,92 s | DTM, qualification de la course 2 | 81,23 s | −7,6 % |
+| `monza` | 104,77 s | GTWC Endurance, Q3 | 99,99 s | −4,6 % |
+| `spa_francorchamps` | 133,72 s | 24 Heures de Spa, Superpole | 128,49 s | −3,9 % |
+| `silverstone` | 116,57 s | British GT, qualification | 111,86 s | −4,0 % |
+| `catalunya` | 99,09 s | GTWC Sprint, Q1 | 89,78 s | −9,4 % |
+| `hockenheim` | 97,35 s | GTWC Sprint, Q1 | 86,75 s | −10,9 % |
+| `zandvoort` | 92,78 s | DTM, qualification | 87,53 s | −5,7 % |
+| `hungaroring` | 102,82 s | GT Open, qualification | 93,42 s | −9,1 % |
+| `interlagos` | 94,41 s | WEC LMGT3, qualification | 84,11 s | −10,9 % |
+
+Un tour quasi statique (pilote parfait, aucun transitoire) devrait être 1 à 3 %
+plus rapide que le réel ; l'optimum l'est de 4 à 11 %. Rejouée sur des tracés
+relevés (OpenStreetMap, largeurs satellite), la même voiture tourne 1 à 5 %
+plus lentement que ces tours. L'écart vient de la **forme schématique** des
+circuits, aux virages trop larges et parfois manquants, pas de la voiture.
+
 ## Modèle véhicule
 
 `physics/physics_engine.py` est un modèle bicyclette plan : deux essieux, et
