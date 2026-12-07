@@ -35,7 +35,6 @@ class TelemetryFrame:
     # Track information
     track_progress: float  # [0-1]
     center_distance: float  # Distance to track center (m)
-    racing_line_distance: float  # Distance to racing line (m)
     wheels_inside: int  # Number of wheels inside track
     current_checkpoint: int
     max_checkpoints: int
@@ -63,7 +62,6 @@ class EpisodeSummary:
     total_distance: float  # m
     # Racing quality
     average_center_distance: float  # m
-    average_racing_line_distance: float  # m
     time_on_track: float  # percentage
     # Control quality
     average_steering_magnitude: float
@@ -138,7 +136,6 @@ class RacingTelemetry:
         # Calculate summary statistics
         speeds = [f.speed for f in frames]
         center_distances = [f.center_distance for f in frames]
-        racing_line_distances = [f.racing_line_distance for f in frames]
         steering_commands = [abs(f.steer_command) for f in frames]
         steering_angles = [abs(f.steer_angle) for f in frames]
         rewards = [f.total_reward for f in frames]
@@ -177,10 +174,6 @@ class RacingTelemetry:
             total_distance=total_distance,
             average_center_distance=(
                 float(np.mean(center_distances)) if center_distances else 0.0
-            ),
-            average_racing_line_distance=(
-                float(np.mean(racing_line_distances))
-                if racing_line_distances else 0.0
             ),
             time_on_track=time_on_track,
             average_steering_magnitude=(
@@ -251,7 +244,6 @@ class RacingTelemetry:
         # Racing quality
         print(f"\n{self.BOLD}RACING QUALITY:{self.RESET}")
         print(f"  Avg Center Dist:     {summary.average_center_distance:5.2f} m")
-        print(f"  Avg Racing Line Dist: {summary.average_racing_line_distance:5.2f} m")
         print(f"  Steering Smoothness:  {summary.steering_smoothness:5.3f}")
         print(f"  Max Steering Used:    {summary.max_steering_used:5.1f}°")
 

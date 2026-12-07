@@ -1258,7 +1258,6 @@ class RacingEnv(gym.Env):
             max_steer_allowed=max_steer_allowed,
             track_progress=track_state["track_progress"],
             center_distance=track_state["center_dist"],
-            racing_line_distance=track_state["center_dist"],
             wheels_inside=wheels_inside,
             current_checkpoint=len(self.checkpoints_hit),
             max_checkpoints=self.num_checkpoints,
