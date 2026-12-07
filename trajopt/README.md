@@ -81,15 +81,52 @@ limite d'adhérence du moteur physique qui fixe la vitesse au point de corde.
   est conservé, c'est le problème de conduite — 9 m de large, dix-sept virages
   lents, une épingle de 10 m de rayon, une chicane.
 
+### Géométrie relevée
+
+Les virages de ces reconstructions sont trop larges, et il en manque : sur
+neuf circuits, l'optimum du simulateur y bat les GT3 réelles de 4 à 12 %
+(voir « Face aux temps réels »). `paths.geometry=surveyed` remplace les tracés
+de huit circuits par leur **relevé** (`utils/surveyed_tracks.py`) : les lignes
+médianes OpenStreetMap et les largeurs satellite de la TUM racetrack-database,
+copiées dans `data/surveyed/` avec leur licence (LGPL v3) et leur provenance.
+Les circuits gardent leur nom, si bien que les circuits d'évaluation retenus
+hors de l'entraînement le restent, quelle que soit la géométrie. Les autres
+(l'ovale d'exemple, Brands Hatch Indy, Monaco) restent schématiques.
+Catalunya et Zandvoort n'ont pas de relevé du tracé couru aujourd'hui.
+
+`Track` n'a qu'une largeur par circuit : un circuit relevé prend la médiane
+des largeurs mesurées le long du tour.
+
+| Circuit | Relevé | Longueur | Largeur médiane (min-max) | Optimum schématique | Optimum relevé | Tour réel | Écart |
+|---|---|---|---|---|---|---|---|
+| `indianapolis_oval` | `IMS.csv` | 4022 m | 15,3 m (15,3-15,3) | 54,22 s | 54,29 s | - | - |
+| `red_bull_ring` | `Spielberg.csv` | 4316 m | 10,8 m (10,2-13,7) | 80,39 s | 88,41 s | 87,92 s | +0,6 % |
+| `monza` | `Monza.csv` | 5791 m | 9,0 m (7,5-12,4) | 98,58 s | 108,35 s | 104,77 s | +3,4 % |
+| `spa_francorchamps` | `Spa.csv` | 7001 m | 9,2 m (7,9-16,4) | 127,47 s | 141,11 s | 133,72 s | +5,5 % |
+| `silverstone` | `Silverstone.csv` | 5887 m | 13,8 m (11,3-17,8) | 111,57 s | 119,34 s | 116,57 s | +2,4 % |
+| `hockenheim` | `Hockenheim.csv` | 4570 m | 12,9 m (7,4-18,4) | 85,29 s | 97,37 s | 97,35 s | +0,0 % |
+| `hungaroring` | `Budapest.csv` | 4377 m | 10,0 m (7,6-16,1) | 92,63 s | 103,50 s | 102,82 s | +0,7 % |
+| `interlagos` | `SaoPaulo.csv` | 4305 m | 11,7 m (8,9-17,9) | 82,91 s | 91,12 s | 94,41 s | −3,5 % |
+
+Les tours de référence relevés sont versionnés avec les autres
+(`surveyed_laps` dans `data/reference_laps.json`), et
+`tests/test_surveyed_tracks.py` tient chaque optimum entre −4 % et +8 % du
+tour réel. Le plancher, c'est ce qu'un pilote parfait sans transitoire peut
+gagner sur un vrai, plus l'écart entre séries. Le plafond laisse la place à ce
+que la voiture ne modélise pas encore : le dénivelé (Spa, Interlagos), le
+dévers et un appui qui compte vraiment.
+
 ### Génération
 
 Les fichiers JSON sont un produit de build, pas une source versionnée :
 
 ```bash
 poetry run python -m utils.track_library --out data/tracks
+poetry run python -m utils.track_library --out data/tracks/surveyed --geometry surveyed
 ```
 
-`mode=optimize` les régénère de lui-même s'ils manquent.
+`mode=optimize` les régénère de lui-même s'ils manquent, dans `data/tracks/`
+ou, pour la géométrie relevée, dans `data/tracks/surveyed/`.
 
 ## Entraînement multi-circuits
 
@@ -278,10 +315,10 @@ a couru, son meilleur tour de qualification de 2024, avec sa source
 | `interlagos` | 94,41 s | WEC LMGT3, qualification | 82,91 s | −12,2 % |
 
 Un tour quasi statique (pilote parfait, aucun transitoire) devrait être 1 à 3 %
-plus rapide que le réel ; l'optimum l'est de 4 à 12 %. Rejouée sur des tracés
-relevés (OpenStreetMap, largeurs satellite), la même voiture tourne 1 à 5 %
-plus lentement que ces tours. L'écart vient de la **forme schématique** des
-circuits, aux virages trop larges et parfois manquants, pas de la voiture.
+plus rapide que le réel ; l'optimum l'est de 4 à 12 %. Sur les tracés relevés
+(« Géométrie relevée »), la même voiture tourne de −3,5 à +5,5 % des tours
+réels. L'écart vient donc de la **forme schématique** des circuits, aux virages
+trop larges et parfois manquants, pas de la voiture.
 
 ## Modèle véhicule
 
