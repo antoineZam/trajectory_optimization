@@ -85,14 +85,17 @@ limite d'adhérence du moteur physique qui fixe la vitesse au point de corde.
 
 Les virages de ces reconstructions sont trop larges, et il en manque : sur
 neuf circuits, l'optimum du simulateur y bat les GT3 réelles de 4 à 12 %
-(voir « Face aux temps réels »). `paths.geometry=surveyed` remplace les tracés
-de huit circuits par leur **relevé** (`utils/surveyed_tracks.py`) : les lignes
-médianes OpenStreetMap et les largeurs satellite de la TUM racetrack-database,
-copiées dans `data/surveyed/` avec leur licence (LGPL v3) et leur provenance.
+(voir « Face aux temps réels »). Par défaut (`paths.geometry: surveyed`), huit
+circuits sont donc pris dans leur **relevé** (`utils/surveyed_tracks.py`) :
+les lignes médianes OpenStreetMap et les largeurs satellite de la TUM
+racetrack-database, copiées dans `data/surveyed/` avec leur licence (LGPL v3)
+et leur provenance.
 Les circuits gardent leur nom, si bien que les circuits d'évaluation retenus
 hors de l'entraînement le restent, quelle que soit la géométrie. Les autres
 (l'ovale d'exemple, Brands Hatch Indy, Monaco) restent schématiques.
 Catalunya et Zandvoort n'ont pas de relevé du tracé couru aujourd'hui.
+`paths.geometry=schematic` rend les tracés schématiques, ceux des runs
+antérieurs aux relevés.
 
 `Track` n'a qu'une largeur par circuit : un circuit relevé prend la médiane
 des largeurs mesurées le long du tour.

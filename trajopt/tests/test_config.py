@@ -16,6 +16,7 @@ from hydra import compose, initialize_config_dir
 
 from envs.rl_environment import RLConfig
 from rl.optimal_line_finder import TrainingConfig
+from utils.track_library import GEOMETRIES
 
 CONF_DIR = Path(__file__).parent.parent / "conf"
 TRAINING_PRESETS = sorted(p.name for p in (CONF_DIR / "training").glob("*.yaml"))
@@ -32,6 +33,12 @@ def test_hydra_config_composes_with_an_env_group(composed_config):
     """`env` must be part of the default config, not just a file on disk."""
     for group in ("paths", "vehicle", "training", "env"):
         assert group in composed_config, f"missing config group: {group}"
+
+
+def test_the_default_run_drives_the_surveyed_circuits(composed_config):
+    """The schematic layouts are 4 to 12 % faster than a real GT3: not a default."""
+    assert composed_config.paths.geometry == "surveyed"
+    assert composed_config.paths.geometry in GEOMETRIES
 
 
 def test_env_group_covers_every_rlconfig_field(composed_config):

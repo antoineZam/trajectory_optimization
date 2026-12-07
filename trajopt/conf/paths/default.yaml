@@ -13,7 +13,9 @@ track_dir: data/tracks
 # utils/track_library (arcs and straights, 4-12 % faster than a real GT3), or
 # "surveyed", the real circuits where utils/surveyed_tracks has a survey and
 # the layout elsewhere. Surveyed tracks are generated under track_dir/surveyed.
-geometry: schematic
+# Runs before the surveys trained on the schematic geometry: pass
+# paths.geometry=schematic to compare with them.
+geometry: surveyed
 
 # Training set. One of:
 #   library                     every circuit in utils/track_library
