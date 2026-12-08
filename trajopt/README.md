@@ -168,6 +168,12 @@ l'entraînement finit entre 0,80 et 0,89 au lieu de 0,52 à 0,61, l'écart moyen
 fois sur trois au lieu de jamais. `training.track_sampling=uniform` rétablit
 le tirage uniforme.
 
+Les effets sur trois graines de `easy` donnés ici et dans « Tâche
+d'apprentissage » (tirage selon l'échec, recuit du bruit, choix de la
+politique exportée) datent d'avant les relevés : tracés schématiques, écarts
+à la référence d'avant la ligne en trois passes. Ils restent à remesurer sur
+la géométrie par défaut.
+
 Par défaut, `hungaroring` et `silverstone` sont **tenus à l'écart** de
 l'entraînement (`paths.eval_tracks`, `paths.hold_out_eval_tracks`) et servent
 à l'évaluation : ce qu'elle mesure est la conduite d'un circuit jamais vu.
